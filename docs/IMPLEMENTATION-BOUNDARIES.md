@@ -59,6 +59,13 @@
 | GET | `/api/v1/shares/:token` | 无（公开只读） | — | `ShareSnapshot`；404 / 410 | 410 = 已撤销 / 失效 |
 | DELETE | `/api/v1/shares/:token` | 无（TODO 登录 + 归属校验） | — | 204 | 撤销后 GET 返回 410 |
 
+> **数据层现状（Phase 2 第 1 步已完成 Postgres 部分，2026-12-25）**：额度、额度账本、分享、会话、消息、产物、附件、文档块、用户与订阅均已落 Postgres（建表脚本 `apps/server/migrations/0001_init.sql`，仓储接口 `apps/server/src/db/repositories/types.ts`，实现 `apps/server/src/db/repositories/postgres/*`）。
+> - 服务端启动时未注入仓储则按 `DATABASE_URL` 创建连接池；缺少 `DATABASE_URL` 会直接报错。迁移命令：`pnpm db:migrate`。
+> - 会话与消息：`POST /api/v1/chat/stream` 在发送前校验额度后写入会话 / 用户消息（`regenerateOf` 不重复插入用户消息），完成后写入 assistant 消息（含模型标注、步骤、来源、产物引用、用量、结束原因）；`x-user-id` 仍为占位身份，首次出现时自动创建占位用户。
+> - 额度账本：`quota_ledger.delta` 表示「已用点数 used」的增量；`estimate`（发送前预估，delta 0）、`charge`（完成实扣）、`stop`（停止按已产生内容扣）、`failure`（失败 0 扣）、`adjust`（套餐调整）均可审计；实扣在事务内加行锁并封顶剩余额度，绝不出现负数。
+> - 分享：`shares` 记录 `user_id`（来自 `x-user-id` 占位，归属鉴权仍按 TODO 处理）、`snapshot_json` 白名单快照、`revoked_at`、`expires_at`；撤销或过期返回 410。
+> - 依赖：PostgreSQL 16+ 与 `pgvector` 扩展（`document_chunks.embedding`）。Redis / 对象存储 / 登录 / 会话列表接口仍待后续步骤实现。
+
 ### 2.3 待实现接口（Phase 2，按此约定扩展）
 
 | 方法 | 路径 | 说明 |
@@ -209,20 +216,31 @@ testing 中重复点击：忽略，不重复请求
 
 ```bash
 pnpm install
-pnpm dev            # 服务端 Mock 模式：http://localhost:8787
-pnpm dev:web        # 只读分享页：http://localhost:3000
-pnpm dev:mobile     # Expo：iOS / Android 模拟器或 Expo Go
-pnpm check          # 全仓 typecheck + 单测
-pnpm build          # 服务端 tsup + Web next build
+# 1) 准备 PostgreSQL 16+（需安装 pgvector 扩展），例如：
+#    docker run -d --name yai-pg -p 5432:5432 \
+#      -e POSTGRES_USER=yai -e POSTGRES_PASSWORD=yai -e POSTGRES_DB=yai pgvector/pgvector:pg16
+cp .env.example .env && set -a && source .env && set +a   # 服务端不自动读取 .env，需导出到进程环境
+pnpm db:migrate        # 执行 apps/server/migrations/*.sql（幂等）
+pnpm dev               # 服务端 Mock 模式：http://localhost:8787
+pnpm dev:web           # 只读分享页：http://localhost:3000
+pnpm dev:mobile        # Expo：iOS / Android 模拟器或 Expo Go
+pnpm check             # 全仓 typecheck + 单测（未设置 TEST_DATABASE_URL 时跳过 Postgres 集成测试）
+pnpm build             # 服务端 tsup + Web next build
+
+# 2) Postgres 集成测试（使用独立测试库，会清空表数据）
+TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test
 ```
 
-当前脚手架已验证：
+当前已验证：
 
 - `packages/shared`：14 个单测（校验、连接测试、OpenAI / Anthropic 流式、401、停止、超时、网络错误）。
-- `apps/server`：10 个单测（SSE 顺序与实扣、拒收 apiKey、额度阻断 / 确认、研究 / 文档 Mock 事件、分享创建 / 读取 / 撤销、上游网关映射）。
+- `apps/server`：10 个单测（SSE 顺序与实扣、拒收 apiKey、额度阻断 / 确认、研究 / 文档 Mock 事件、会话 / 消息 / 账本写入、分享创建 / 读取 / 撤销、上游网关映射）。
+- `apps/server` Postgres 集成测试（6 个）：迁移幂等、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享持久化 / 撤销 / 过期、会话 / 消息 / 附件 / 文档块（pgvector 检索）/ 产物 / 订阅、真实 Postgres 端到端 SSE 与跨进程分享读取。
 - 真实 HTTP 冒烟：`/healthz`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 与 Web `/s/[token]` 渲染。
 
 ## 8. 下一里程碑 Definition of Done（Phase 2）
+
+> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。其余项未开始。
 
 1. Postgres 仓储替换内存实现（会话、消息、额度账本、分享、附件、文档块）；Redis 限流 / 任务队列。
 2. 登录（验证码）替换 `x-user-id`；分享创建 / 撤销加鉴权与归属校验；游客限制。

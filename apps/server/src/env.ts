@@ -24,6 +24,13 @@ const EnvSchema = z.object({
   SHARE_WEB_BASE_URL: z.string().default('http://localhost:3000'),
   /** Mock 流式输出间隔（毫秒），测试中设为 0 */
   MOCK_DELAY_MS: z.coerce.number().int().nonnegative().default(12),
+
+  /** Postgres 连接串；服务端启动（未注入仓储时）必填，见 .env.example */
+  DATABASE_URL: z.string().default(''),
+  DATABASE_SSL: z.enum(['disable', 'require']).default('disable'),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DATABASE_IDLE_TIMEOUT_MS: z.coerce.number().int().nonnegative().default(30_000),
+  DATABASE_CONNECTION_TIMEOUT_MS: z.coerce.number().int().nonnegative().default(10_000),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

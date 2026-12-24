@@ -1,10 +1,14 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { ZodError } from 'zod';
+import type { Pool } from 'pg';
 import { ERROR_CODES } from '@yai/shared';
 import type { Env } from './env';
+import { createPool } from './db/pool';
+import { createPostgresRepositories, type Repositories } from './db/repositories';
 import { AppError } from './lib/errors';
 import { AgentRuntime } from './modules/agents/agent-runtime';
+import { ConversationService } from './modules/conversations/conversation.service';
 import { createGateway } from './modules/models/create-gateway';
 import type { ModelGateway } from './modules/models/model-gateway';
 import { QuotaService } from './modules/quota/quota.service';
@@ -21,6 +25,9 @@ export interface BuildAppOptions {
   gateway?: ModelGateway;
   quota?: QuotaService;
   shares?: ShareService;
+  conversations?: ConversationService;
+  /** 测试可注入替身；缺省按 env.DATABASE_URL 创建 Postgres 连接池与仓储。 */
+  repositories?: Repositories;
   logger?: boolean;
 }
 
@@ -56,11 +63,43 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     allowedHeaders: ['content-type', 'x-user-id'],
   });
 
+  let pool: Pool | undefined;
+  let repositories = options.repositories;
+  if (!repositories) {
+    if (!env.DATABASE_URL) {
+      await app.close().catch(() => undefined);
+      throw new Error('缺少环境变量 DATABASE_URL：服务端数据层已切换为 Postgres，请参考 .env.example 并执行 pnpm db:migrate');
+    }
+    pool = createPool({
+      connectionString: env.DATABASE_URL,
+      max: env.DATABASE_POOL_MAX,
+      idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS,
+      connectionTimeoutMs: env.DATABASE_CONNECTION_TIMEOUT_MS,
+      ssl: env.DATABASE_SSL === 'require',
+      onError: (error) => app.log.error({ err: error }, 'postgres pool error'),
+    });
+    const createdPool = pool;
+    app.addHook('onClose', async () => {
+      await createdPool.end();
+    });
+    repositories = createPostgresRepositories(createdPool);
+  }
+
   const gateway = options.gateway ?? createGateway(env);
   const quota =
     options.quota ??
-    new QuotaService({ freeMonthly: env.QUOTA_FREE_MONTHLY, proMonthly: env.QUOTA_PRO_MONTHLY });
-  const shares = options.shares ?? new ShareService();
+    new QuotaService({
+      repository: repositories.quota,
+      freeMonthly: env.QUOTA_FREE_MONTHLY,
+      proMonthly: env.QUOTA_PRO_MONTHLY,
+    });
+  const shares = options.shares ?? new ShareService({ repository: repositories.shares });
+  const conversations =
+    options.conversations ??
+    new ConversationService({
+      sessions: repositories.sessions,
+      messages: repositories.messages,
+    });
   const runtime = new AgentRuntime({
     gateway,
     mockDelayMs: env.MOCK_DELAY_MS,
@@ -69,7 +108,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   registerHealthRoutes(app, { mode: env.YAI_MODEL_MODE, version: SERVER_VERSION });
   registerCatalogRoutes(app, { quota });
-  registerChatRoutes(app, { quota, runtime });
+  registerChatRoutes(app, { quota, runtime, conversations });
   registerShareRoutes(app, { shares, env });
 
   app.setNotFoundHandler((request, reply) => {

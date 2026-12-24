@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "pnpm --filter @yai/server dev",
     "dev:server": "pnpm --filter @yai/server dev",
+    "db:migrate": "pnpm --filter @yai/server db:migrate",
     "dev:web": "pnpm --filter @yai/web dev",
     "dev:mobile": "pnpm --filter @yai/mobile start",
     "build": "pnpm -r --if-present build",

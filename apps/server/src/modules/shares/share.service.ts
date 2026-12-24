@@ -1,41 +1,58 @@
 import { randomBytes } from 'node:crypto';
 import { ERROR_CODES, type CreateShareRequest, type ShareSnapshot } from '@yai/shared';
 import { AppError } from '../../lib/errors';
+import type { ShareRepository } from '../../db/repositories';
 
-/** 只读分享（脚手架为内存实现；Phase 2 落 Postgres，并接入撤销与过期策略）。 */
+export interface ShareServiceOptions {
+  repository: ShareRepository;
+  now?: () => Date;
+}
+
+/** 只读分享（Postgres 持久化；撤销或过期后 GET 返回 410）。 */
 export class ShareService {
-  private readonly shares = new Map<string, ShareSnapshot>();
+  private readonly repository: ShareRepository;
+  private readonly now: () => Date;
 
-  create(input: CreateShareRequest): ShareSnapshot {
+  constructor(options: ShareServiceOptions) {
+    this.repository = options.repository;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async create(input: CreateShareRequest, options: { userId?: string } = {}): Promise<ShareSnapshot> {
     const token = randomBytes(32).toString('base64url');
     const snapshot: ShareSnapshot = {
       token,
       title: input.title,
-      createdAt: new Date().toISOString(),
+      createdAt: this.now().toISOString(),
       messages: input.messages,
       ...(input.sources ? { sources: input.sources } : {}),
       ...(input.artifact ? { artifact: input.artifact } : {}),
     };
-    this.shares.set(token, snapshot);
-    return snapshot;
+    const record = await this.repository.create({
+      token,
+      userId: options.userId ?? null,
+      title: input.title,
+      snapshot,
+    });
+    return record.snapshot;
   }
 
-  get(token: string): ShareSnapshot {
-    const found = this.shares.get(token);
-    if (!found) {
+  async get(token: string): Promise<ShareSnapshot> {
+    const record = await this.repository.findByToken(token);
+    if (!record) {
       throw new AppError(ERROR_CODES.SHARE_NOT_FOUND, '分享链接不存在或已删除', { statusCode: 404 });
     }
-    if (found.revokedAt) {
+    const expired = record.expiresAt !== null && record.expiresAt.getTime() <= this.now().getTime();
+    if (record.revokedAt || expired) {
       throw new AppError(ERROR_CODES.SHARE_REVOKED, '分享链接已失效或已撤销', { statusCode: 410 });
     }
-    return found;
+    return record.snapshot;
   }
 
-  revoke(token: string): void {
-    const found = this.shares.get(token);
-    if (!found) {
+  async revoke(token: string): Promise<void> {
+    const record = await this.repository.revoke(token, this.now());
+    if (!record) {
       throw new AppError(ERROR_CODES.SHARE_NOT_FOUND, '分享链接不存在或已删除', { statusCode: 404 });
     }
-    if (!found.revokedAt) found.revokedAt = new Date().toISOString();
   }
 }
