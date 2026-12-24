@@ -1,0 +1,28 @@
+{
+  "name": "yai-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "YAI-Agent MVP monorepo: mobile-first BYOK AI agent",
+  "packageManager": "pnpm@10.12.4",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @yai/server dev",
+    "dev:server": "pnpm --filter @yai/server dev",
+    "dev:web": "pnpm --filter @yai/web dev",
+    "dev:mobile": "pnpm --filter @yai/mobile start",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "check": "pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

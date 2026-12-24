@@ -1,0 +1,232 @@
+# 实现边界说明（全栈开发工程师）
+
+> 配套文档：[ADR-0001 架构决策](./ADR-0001-architecture.md)。  
+> 本文定义模块接口、契约、红线与待办，避免各自按不同设想开工。脚手架已实现的部分会明确标注；未实现部分给出接口与验收口径。
+
+## 0. 一句话边界
+
+**密钥只在本机，自有模型设备端直连；服务端只处理内置模型、会话、额度、分享与账号。**  
+任何实现不得绕过「数据去向可见、不自动扣费、密钥不出本机」三条底线。
+
+## 1. 模块归属与修改规则
+
+| 路径 | 职责 | 你可以做什么 | 不要做什么 |
+|------|------|--------------|------------|
+| `packages/shared/src/models.ts` | 内置模型、服务商预设、模型配置类型、本地端点判断 | 新增字段需同步三端与测试 | 不放服务端密钥 / 上游模型名 |
+| `packages/shared/src/byok.ts` | BYOK 校验、连接测试、直连流式客户端、SSE 解析 | 修复兼容性、补协议分支、补单测 | 不引入 Node 专属 API；不把 Key 放进日志 / 返回值 |
+| `packages/shared/src/chat.ts` | 内置对话请求、SSE 事件、额度常量、智能体定义 | 只做向后兼容的增量字段 | 不破坏事件顺序与既有字段语义 |
+| `packages/shared/src/share.ts` | 分享请求与快照白名单 | 新增字段必须显式加入白名单 | 不放任何模型配置 / Key |
+| `apps/server/src/routes/*` | HTTP / SSE 入口 | 保持薄路由：解析 → 校验 → 调服务 | 不在路由里写业务状态机 |
+| `apps/server/src/modules/*` | 额度、网关、Agent 运行时、分享 | 按接口替换为 Postgres / Redis / 真实管线 | 不接收 `apiKey`；不代理 BYOK |
+| `apps/mobile/src/security/keyStore.ts` | Keychain / Keystore 封装 | 保持按 `modelId` 存取与删除 | 不改用 AsyncStorage / SQLite / 备份 |
+| `apps/mobile/src/providers/directClient.ts` | 设备端直连入口 | 注入 `expo/fetch` | 不把请求转发到 YAI 服务端 |
+| `apps/web/app/s/[token]/page.tsx` | 只读分享页 | 只读展示、失效提示 | 不加输入框、编辑、登录、订阅 |
+| `docs/*` | ADR 与边界 | 新决策追加 ADR | 不静默改边界 |
+
+契约变更流程：改 `packages/shared` → 更新本文件与 ADR（如涉及决策）→ `pnpm check` 通过 → 再改调用方。
+
+## 2. 接口契约
+
+### 2.1 通用约定
+
+- 基础路径：`/api/v1`；健康检查 `/healthz`。
+- 请求 / 响应均为 JSON（SSE 除外）。
+- 错误统一信封：
+
+```json
+{
+  "error": {
+    "code": "QUOTA_EXHAUSTED",
+    "message": "内置额度不足，请切换自有模型或升级 Pro",
+    "actions": ["use_own_model", "upgrade_pro"],
+    "details": { "plan": "free", "remaining": 0, "estimate": { "min": 6, "max": 12 } }
+  }
+}
+```
+
+- 身份（脚手架占位）：`x-user-id` 请求头，缺省 `dev-user`。**上线前必须替换为验证后的登录会话，禁止信任客户端自报 id**（见 `apps/server/src/lib/user.ts`）。
+
+### 2.2 已实现接口（脚手架）
+
+| 方法 | 路径 | 鉴权 | 请求 | 响应 | 说明 |
+|------|------|------|------|------|------|
+| GET | `/healthz` | 无 | — | `{ ok, name, version, modelMode, time }` | 存活 / 就绪检查 |
+| GET | `/api/v1/models/builtin` | 无 | — | `{ models: BuiltinModel[] }` | 只暴露 YAI 极速 / 深度，不含上游厂商与模型名 |
+| GET | `/api/v1/agents` | 无 | — | `{ agents, p1Agents }` | P0 三个 + P1 写作（仅展示禁用态） |
+| GET | `/api/v1/quota` | 占位 | — | `QuotaSummary` | `total / used / remaining / state(ok\|low\|exhausted)` |
+| POST | `/api/v1/chat/stream` | 占位 | `BuiltinChatRequest`（strict） | `text/event-stream`；发送前错误返回 JSON 402/400 | 内置模型专用；**请求体含 `apiKey` 等额外字段直接 400** |
+| POST | `/api/v1/shares` | 无（TODO 登录 + 归属校验） | `CreateShareRequest`（strict 白名单） | 201 `{ token, url, createdAt }` | 快照不含 Key；token 256-bit |
+| GET | `/api/v1/shares/:token` | 无（公开只读） | — | `ShareSnapshot`；404 / 410 | 410 = 已撤销 / 失效 |
+| DELETE | `/api/v1/shares/:token` | 无（TODO 登录 + 归属校验） | — | 204 | 撤销后 GET 返回 410 |
+
+### 2.3 待实现接口（Phase 2，按此约定扩展）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/v1/auth/code`、`/auth/verify`、`/auth/refresh`、`/auth/logout` | 手机号 / 邮箱验证码；返回会话 token；替换 `x-user-id` |
+| GET/POST/PATCH/DELETE | `/api/v1/sessions`、`/sessions/:id`、`/sessions/:id/messages` | 会话云同步；每智能体独立会话；消息含模型标签、步骤、来源、产物、用量 |
+| POST | `/api/v1/uploads/presign`、`/uploads/:id/complete` | 附件上传（PDF / Word / TXT ≤20MB）；状态 `indexing / ready / failed` |
+| GET | `/api/v1/documents`、`/documents/:id` | 文档助手文件范围（当前文件 + 会话附件） |
+| POST | `/api/v1/artifacts/:id/export?format=md\|pdf` | 产物导出；完成后才可导出 |
+| GET | `/api/v1/shares` | 我创建的分享列表（管理 / 撤销） |
+| POST | `/api/v1/subscriptions/verify`、`/restore` | IAP 收据校验、恢复购买、Pro 权益与额度更新 |
+| GET | `/api/v1/quota/ledger` | 额度流水（预估 / 实扣 / 停止 / 失败） |
+
+### 2.4 SSE 事件协议（`POST /api/v1/chat/stream`）
+
+每帧格式：`event: <type>\ndata: <JSON>\n\n`。契约定义见 `packages/shared/src/chat.ts`，服务端写入见 `apps/server/src/lib/sse.ts`。
+
+**顺序约定**：`message.started` →（`step` / `delta` / `sources` / `artifact`）* → `usage` → `done`；出错时在 `usage` 前发 `error`，`usage.quotaCharged = 0`。
+
+| 事件 | 关键字段 | 说明 |
+|------|----------|------|
+| `message.started` | `messageId, sessionId, agentId, modelId, createdAt` | 首帧；客户端据此创建占位消息 |
+| `step` | `step: { id, title, status: running\|done\|failed, detail? }` | 任务步骤对用户可见；停止时当前步骤标 `failed / 已停止` |
+| `delta` | `text` | 增量文本；客户端必须累加并保留已收内容 |
+| `sources` | `sources: Source[]` | 研究：标题 / 域名 / 关键信息 / URL；文档：`page` + `quote` |
+| `artifact` | `artifact: { id, title, format: md\|pdf, fileName, meta?, content?, downloadUrl? }` | 完成后才可导出 |
+| `usage` | `usage: { modelId, modelName, source, quotaCharged, quotaRemaining?, estimate?, inputTokens?, outputTokens? }` | `quotaCharged` 是**实扣**（已封顶为余额） |
+| `done` | `messageId, finishReason: stop\|stopped\|refused\|error` | 终帧 |
+| `error` | `code, message, retryable, actions?` | `actions` 取值：`retry / edit_config / switch_builtin / use_own_model / upgrade_pro / confirm_estimate / add_files` |
+
+**发送前阻断（JSON，非 SSE）**：
+
+| HTTP | code | 触发 | 客户端动作 |
+|------|------|------|------------|
+| 402 | `QUOTA_EXHAUSTED` | 余额 < 预估下限 | 打开额度不足浮层：使用自有模型 / 升级 Pro |
+| 402 | `QUOTA_CONFIRM_REQUIRED` | 余额 < 预估上限且未确认 | 展示预估范围与余额，用户确认后带 `confirmEstimate: true` 重发 |
+| 400 | `INVALID_REQUEST` | 字段校验失败 / 含 `apiKey` 等额外字段 | 修正请求；不得重试发送密钥 |
+| 502 | `UPSTREAM_ERROR` | 上游模型不可用（流开始前以 SSE `error` 事件表达） | 重试 / 切换自有模型；不自动扣费 |
+
+**停止与失败语义**：
+
+- 客户端停止 = abort HTTP 请求；服务端监听连接关闭并中止运行时，已生成内容由客户端保留，标注「已停止生成」；服务端按已产生内容实扣（Mock 至少产生过 delta 扣 1 点；上游按已用 token 结算，无 usage 时按 1 点）。
+- 失败不扣额度；不自动回退内置；不自动切换模型。
+- 重新生成不重复插入用户消息（请求携带 `regenerateOf`，客户端复用原用户消息）。
+
+### 2.5 客户端 BYOK 接口（`@yai/shared`）
+
+```ts
+validateModelConfig(config): ByokFieldError[]
+  // field: name | baseUrl | apiKey | model；错误定位到字段并给出修正方向
+
+testByokConnection(config, { fetchImpl, timeoutMs = 10_000, signal }): Promise<ByokTestResult>
+  // { ok, latencyMs?, modelAvailable?, code?, message, status?, fieldErrors? }
+
+streamByokChat(config, messages, { fetchImpl, onDelta, signal, maxTokens?, temperature? }): Promise<ByokStreamResult>
+  // { text, finishReason?, usage?: { inputTokens?, outputTokens? } }
+```
+
+移动端只通过 `apps/mobile/src/providers/directClient.ts` 调用，传入 `expo/fetch`。
+
+**配置表单状态机（AC-B01 ~ B03）**：
+
+```
+idle ──(选择服务商，预填 Base URL / 模型名 / 名称)──► draft
+draft ──(编辑任一字段)──► 清除上次测试结果
+draft ──(测试连接)──► testing ──► success | error（字段级 / 可行动原因）
+testing 中重复点击：忽略，不重复请求
+仅 success 时「保存并使用」可用；保存后写入模型列表、设为当前、回到对话页
+测试超时（10s）不算成功；保存失败保留草稿可重试
+```
+
+**保存与删除（设备端）**：
+
+- 模型元数据（`id, providerId, name, baseUrl, model, source`）存设备本地（AsyncStorage / SQLite 均可）；`apiKey` 只存 `expo-secure-store`，key 名为 `yai.byok.key.<modelId>`（已封装在 `apps/mobile/src/security/keyStore.ts`）。
+- 删除模型：二次确认 → 删除元数据 + 调用 `deleteModelKey(modelId)`；若删除的是当前模型，回退 `builtin-fast`、保留上下文并插入系统提示；取消无副作用。
+- 导出配置只包含元数据，永不包含 `apiKey`；不提供查看已保存明文 Key 的入口。
+
+## 3. 智能体实现要求
+
+| 智能体 | 运行时要求 | 禁止事项 |
+|--------|------------|----------|
+| 通用助手 `general` | 多轮、Markdown / 代码、流式、停止、重试、重新生成；内置模型支持图片 / 文件（≤20MB，PDF/Word/TXT）；可选联网；写作以模板存在 | 不承诺自有模型图片 / 文件；不做开放编排 |
+| 研究助手 `research` | 步骤可见：拆解 → 检索 ≥5 来源 → 交叉核对 → 生成报告；每个来源含标题 / 域名 / 关键信息 / 链接；正文带引用；产出可预览、可导出 MD / PDF 的产物；可停止 / 重试 | 来源不足或检索失败必须明确说明，不编造来源；无来源不得声称「已核实」；工具只读，不发邮件 / 不发布 / 不下单 |
+| 文档助手 `document` | 文件范围 = 文档助手内已加载文件 + 当前会话附件；PDF / Word / TXT ≤20MB；状态 `索引中 / 可用 / 失败`；回答附真实页码或段落引用，点击可定位原文；资料无依据时明确拒答并标注 `refused`；仍记录实际消耗；无文件时引导添加 | 引用页码必须真实存在；不用常识补数；解析 / 索引失败可重试或换文件；超限 / 不支持格式在提问前拦截 |
+
+**智能体与模型切换规则（FR-04 / FR-09 / AC-B05 / AC-C01）**：
+
+- 每个智能体维护独立会话；模型是全局选择，不随智能体切换；切换后不把上一个智能体的上下文带进来。
+- 同一会话内可来回切换模型；只影响后续消息，旧消息保留原模型标注与内容；上下文继续沿用；插入系统提示「已切换到 X，上下文保留」。
+- 生成中禁止切换模型 / 智能体（先停止再切）；P1 写作助手只提示、不切换。
+- 自有模型失败：只给「重试 / 编辑配置 / 切换内置」显式动作；切内置前展示预估并要求确认。
+- **P0 边界**：研究 / 文档任务由服务端内置模型执行；当前模型为自有 / 本地时，进入任务前必须显式确认切换内置（见 ADR 3.2）。
+
+## 4. 数据与安全红线（代码评审清单）
+
+- [ ] 服务端没有任何接收 `apiKey` 的字段或接口；新增 schema 使用 `strictObject`；新增分享 / 导出字段必须白名单。
+- [ ] 日志（pino）、错误信息、监控上报、导出包、分享快照、云同步中不出现 Key、请求头、原始凭证。
+- [ ] BYOK 请求只在设备端发出，`redirect: 'error'`；非本地端点强制 HTTPS；不绕过 TLS 校验。
+- [ ] Key 只存 Keychain / Keystore；不写 AsyncStorage / SQLite / MMKV / 备份；删除模型同步删除 Key。
+- [ ] 额度：发送前校验；不足阻断；低于预估上限需确认；实扣封顶余额；失败 0 扣；停止按实际；无负数。
+- [ ] 不自动回退内置、不自动扣费；切换内置需显式确认。
+- [ ] 上下文条始终显示数据去向（YAI 云 / 服务商域名 / 本机）；默认不用于训练。
+- [ ] 研究与文档引用必须来自真实检索 / 文件分块；无依据拒答；抓取网页视为不可信输入。
+- [ ] 分享：256-bit 随机 token、公开只读、可撤销（410）、`robots noindex`；分享创建 / 撤销接口上线前加登录与归属校验。
+- [ ] 生产环境 `CORS_ORIGINS` 不得为 `*`；`YAI_CLOUD_API_KEY` 只由环境注入。
+
+## 5. 17 条验收标准 → 模块 / 当前状态
+
+> 状态说明：**已实现** = 脚手架代码 + 单测通过；**部分** = 契约 / 服务端 / 纯逻辑已实现，UI 或真实管线待做；**待实现** = 仅有契约或占位。
+
+| AC | 验收点 | 主要模块 | 脚手架状态 |
+|----|--------|----------|------------|
+| A01 | 零配置首聊：≤3 次点击、≤60 秒收到首条流式回复，可停止 | mobile 启动 / 对话；server chat SSE | 部分：SSE 流式与停止计费已实现；移动端对话页待做 |
+| A02 | 内置两档与额度：模型与消耗展示、进度同步、不足阻断并给自有 / 升级入口 | shared catalog；server quota；mobile 模型中心 | 部分：服务端两档、预估 / 确认 / 实扣 / 402 已实现并有单测；移动端 UI 待做 |
+| A03 | 停止、重试、历史：停止保留内容且不重复扣；重试不重复用户消息；重进历史仍在 | server chat；mobile；sessions 持久化 | 部分：停止保留与部分计费已实现；历史落库与重试待做 |
+| A04 | 研究任务：步骤、≥5 来源、带引用、可预览 / 导出 MD/PDF、可停止 / 重试、无来源不称已核实 | server `research` 管线；检索；导出 | 部分：Mock 事件协议（步骤 / 6 来源 / 产物）已实现；真实检索与 PDF 导出待做 |
+| A05 | 文档问答：≤20MB 索引、页码 / 段落引用可定位、无依据拒答、无文件引导 | server `document` 管线；上传 / 解析 / 索引；mobile | 部分：Mock 引导 / 拒答 / 引用事件已实现；真实上传、解析、pgvector 检索待做 |
+| B01 | 配置入口与表单：≤4 步、5 入口、自动预填、四字段可编辑 | mobile 配置页；shared presets | 部分：5 入口预设与校验已实现；App.tsx 有测试表单雏形；完整页面与路由待做 |
+| B02 | 字段校验：Base URL / Key / 模型名错误定位到字段，保存不可用 | shared `validateModelConfig` | 已实现（单测覆盖） |
+| B03 | 测试连接与保存：loading、成功延迟、失败可行动原因、仅成功可保存、保存后设为当前 | shared `testByokConnection`；mobile keyStore / 列表 | 部分：测试连接已实现（含 Anthropic / 回退 / 超时 / 401 单测）；保存与列表状态机待做 |
+| B04 | 自有模型使用：回复、标注不扣额度、额度不变、上下文条显示去向 | shared `streamByokChat`；mobile 对话页 | 部分：双协议流式客户端已实现（单测覆盖）；对话 UI 与标注待做 |
+| B05 | 同会话切换：自有 ↔ 内置历史与上下文保留、系统提示、旧消息原标注 | mobile 会话；server 消息模型 | 待实现（契约与消息字段已定义） |
+| B06 | 失败不自动回退：401 / 超时 / 模型错误给重试 / 编辑 / 切内置；切内置前预估确认 | shared 错误映射；mobile 交互 | 部分：错误码与可行动信息已实现；UI 动作与确认弹层待做 |
+| B07 | 密钥与删除：默认隐藏、日志 / 导出无明文、二次确认、删模型删 Key、当前模型回退、取消无副作用 | shared byok；mobile keyStore；server 脱敏；share strict | 部分：存储封装、错误脱敏、分享白名单、请求拒收 apiKey 已实现并有单测；删除流程与导出待做 |
+| B08 | 本地 Ollama：默认本机端点、免 Key 测试成功并可保存、数据去向显示本机 | shared presets / validation；mobile | 部分：预设、免 Key 校验与测试单测已实现；真机局域网连通性与 Android 明文配置待验证 |
+| C01 | 智能体切换：三个 P0 可切、独立会话、模型全局、研究默认联网、文档带文件、写作禁用、生成中禁止 | shared agents；server runtime；mobile | 部分：目录与 Mock 事件已实现；移动端独立会话与切换约束待做 |
+| C02 | 数据与隐私：上下文条显示去向、导出（不含 Key）、删除全部本地数据、默认不训练 | mobile；server；docs | 待实现（契约与日志脱敏已就位） |
+| C03 | 分享与只读页：只读链接 / 图片、隐藏敏感、不可编辑、撤销失效 | server shares；web `/s/[token]` | 已实现（创建 / 读取 / 撤销 / 只读页；图片分享与隐藏附件开关待做） |
+| C04 | 游客 / 登录 / Pro：游客 1 次内置对话、触发登录、IAP 权益、恢复购买、BYOK 仍免费 | auth；subscriptions；quota | 待实现（`x-user-id` 占位；quota `plan` 字段已预留） |
+
+## 6. 待定项与默认推进
+
+| 项 | 默认（不阻塞开工） | 需要谁确认 |
+|----|--------------------|------------|
+| 内置上游与合规（Q1） | 合规 API 网关；`YAI_MODEL_MODE=upstream` 配置接入 | 架构 / 法务 / 上线 |
+| Free / Pro 额度与价格（Q2） | 100 / 1,200 点；¥39 月 / ¥299 年；token→点换算用 env 测试值 | 商业化 / 财务 |
+| 游客与登录（Q3） | 游客 1 次内置对话；保存 / 切自有 / 同步 / 购买触发登录 | 增长 / 账号 |
+| 数据保留与训练（Q4） | 默认不训练；保留期与删除 SLA 待法务 | 法务 / 安全 |
+| 分享域名与权限（Q5） | 公开只读、可撤销、无需访客登录；域名待定 | 平台 / 安全 |
+| 自有模型图片 / 文件（Q6） | P0 只承诺文本 | 产品 / 研发 |
+| 研究 / 文档使用自有模型 | P0 显式切换内置并确认；P1 评估设备端模型调用 | 产品 / 架构 |
+| Android 局域网明文 | 仅允许私有网段，上线前用 network security config 限定 | 移动端 / 上线 |
+| PDF 导出 | 服务端生成，与 Markdown 同源 | 全栈 |
+| 嵌入模型 / 检索参数 | 文档管线设计时确定（pgvector） | 架构 / 全栈 |
+| 认证与 IAP 供应商 | 手机号 / 邮箱验证码 + 应用商店 IAP | 账号 / 商业化 |
+
+## 7. 本地开发与验证
+
+```bash
+pnpm install
+pnpm dev            # 服务端 Mock 模式：http://localhost:8787
+pnpm dev:web        # 只读分享页：http://localhost:3000
+pnpm dev:mobile     # Expo：iOS / Android 模拟器或 Expo Go
+pnpm check          # 全仓 typecheck + 单测
+pnpm build          # 服务端 tsup + Web next build
+```
+
+当前脚手架已验证：
+
+- `packages/shared`：14 个单测（校验、连接测试、OpenAI / Anthropic 流式、401、停止、超时、网络错误）。
+- `apps/server`：10 个单测（SSE 顺序与实扣、拒收 apiKey、额度阻断 / 确认、研究 / 文档 Mock 事件、分享创建 / 读取 / 撤销、上游网关映射）。
+- 真实 HTTP 冒烟：`/healthz`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 与 Web `/s/[token]` 渲染。
+
+## 8. 下一里程碑 Definition of Done（Phase 2）
+
+1. Postgres 仓储替换内存实现（会话、消息、额度账本、分享、附件、文档块）；Redis 限流 / 任务队列。
+2. 登录（验证码）替换 `x-user-id`；分享创建 / 撤销加鉴权与归属校验；游客限制。
+3. 研究：真实检索（≥5 来源、来源校验、引用注入防护）、产物 MD / PDF 导出；文档：上传、解析、分页分块、pgvector 检索、真实引用与拒答。
+4. 移动端完整 6 页面 + 3 浮层：启动 / 对话 / 智能体 / 模型 / 配置 / 我的；Keychain / Keystore 保存与删除；同会话切换；额度浮层；数据导出 / 删除。
+5. IAP 收据校验、恢复购买、Pro 额度更新；Free / Pro 数值按商业化确认落地。
+6. 17 条 AC 在真机 / 联调环境逐条验收；AC-B06「不自动扣费」与 AC-B07「明文 Key 不出现」作为上线硬门槛。

@@ -1,2 +1,82 @@
 # YAI-Agent
-YAI-Agent
+
+移动优先的「可自带模型 AI 智能体」：内置模型开箱即用，自有模型不被锁定。
+
+首版 MVP 只赢两条主线：
+
+- **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
+- **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
+
+> 当前状态：**架构与可运行脚手架**（2026-12-24）。服务端、共享契约、BYOK 直连客户端、只读分享页已可运行并通过测试；移动端页面与真实检索 / 文档管线待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)。
+
+## 快速开始
+
+要求：Node.js ≥ 22、pnpm 10。
+
+```bash
+pnpm install
+
+# 1) 服务端（默认 Mock 模型模式，无需数据库 / Redis / 上游 Key）
+pnpm dev
+# → http://localhost:8787/healthz
+
+# 2) Web 只读分享页
+pnpm dev:web
+# → http://localhost:3000
+
+# 3) 移动端（Expo）
+pnpm dev:mobile
+```
+
+验证与构建：
+
+```bash
+pnpm check          # 全仓 TypeScript 类型检查 + 单元测试
+pnpm build          # 服务端 tsup + Web next build
+```
+
+环境变量：复制 [.env.example](.env.example) 为 `.env`。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`，缺失会在启动时直接报错。
+
+## 仓库结构
+
+```
+apps/
+  mobile/    Expo（iOS / Android）：安全存储、BYOK 设备端直连、连接测试
+  server/    Fastify：内置模型 SSE 对话、额度、智能体运行时、只读分享
+  web/       Next.js：只读分享页 /s/[token]
+packages/
+  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度与智能体定义
+docs/
+  ADR-0001-architecture.md          技术栈、双平面模型接入、安全与成本边界
+  IMPLEMENTATION-BOUNDARIES.md      模块接口、契约、红线、17 条 AC 映射与待办
+```
+
+## 核心边界（不可绕过）
+
+1. **密钥只在本机**：`apiKey` 存 iOS Keychain / Android Keystore；服务端没有任何接收 `apiKey` 的接口；不进日志、导出包、云同步、分享快照。
+2. **自有模型设备端直连**：请求只去用户配置的服务商或局域网 Ollama，不经过 YAI 服务端，不扣平台额度。
+3. **不自动回退、不自动扣费**：自有模型失败不自动切内置；切内置前展示预估并需确认；额度不足发送前阻断，失败不扣，停止按已产生内容扣，不静默超额。
+4. **不做**：模型权重上传、手机端本地推理、Agent 市场、多 Agent、团队 RBAC、私有化、广告。
+
+## 服务端接口（脚手架）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/healthz` | 健康检查 |
+| GET | `/api/v1/models/builtin` | 内置两档模型 |
+| GET | `/api/v1/agents` | 通用 / 研究 / 文档 + P1 写作（禁用态） |
+| GET | `/api/v1/quota` | 当前用户额度（`x-user-id` 占位身份） |
+| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（含步骤 / 来源 / 产物 / 用量事件） |
+| POST / GET / DELETE | `/api/v1/shares`、`/api/v1/shares/:token` | 创建 / 读取 / 撤销只读分享 |
+
+接口细节、SSE 事件与错误码见 [docs/IMPLEMENTATION-BOUNDARIES.md](docs/IMPLEMENTATION-BOUNDARIES.md)。
+
+## 文档
+
+- [ADR-0001：技术栈与架构](docs/ADR-0001-architecture.md)
+- [实现边界说明（全栈开发工程师）](docs/IMPLEMENTATION-BOUNDARIES.md)
+- 需求材料：`YAI-Agent-MVP-PRD-v1.0`、`YAI-Agent-MVP-Prototype`（团队共享目录 `mvp-v1/`）
+
+## License
+
+[Apache-2.0](LICENSE)
