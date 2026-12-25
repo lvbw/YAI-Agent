@@ -2,19 +2,28 @@ import {
   AGENT_IDS,
   ArtifactSchema,
   ChatMessageSchema,
+  DEFAULT_PERSONA,
   ErrorActionSchema,
+  MessageMetaSchema,
+  PersonaInputSchema,
   PlanIdSchema,
   ProviderIdSchema,
+  QUICK_COMMAND_LIMIT,
+  QuickCommandSchema,
   SourceSchema,
   TaskStepSchema,
   UsageSchema,
+  createLocalPresetQuickCommands,
   type AgentId,
   type Artifact,
   type BuiltinModelId,
   type CustomModelMeta,
   type DocumentSummary,
   type ErrorAction,
+  type MessageMeta,
   type ModelRef,
+  type Persona,
+  type QuickCommand,
   type QuotaSummary,
   type Source,
   type TaskStep,
@@ -72,6 +81,7 @@ export function createInitialState(options: StateFactoryOptions = {}): AppState 
     sessions[agentId] = [session];
     currentSessionId[agentId] = session.id;
   }
+  const timestamp = nowIso(options);
   return {
     currentModel: { source: 'builtin', id: DEFAULT_BUILTIN_MODEL_ID },
     currentAgent: 'general',
@@ -80,7 +90,53 @@ export function createInitialState(options: StateFactoryOptions = {}): AppState 
     currentSessionId,
     webSearch: { general: true, research: true, document: false },
     quota: null,
+    persona: { ...DEFAULT_PERSONA, version: 1, updatedAt: timestamp },
+    quickCommands: createLocalPresetQuickCommands((index) => newId(`qc_${index}`, options), timestamp),
   };
+}
+
+/** 归一化本机人设：非法 / 缺失字段按默认空值补齐（v1.0 本地状态兼容）。 */
+export function sanitizePersona(input: unknown, timestamp: string): Persona {
+  if (!input || typeof input !== 'object') {
+    return { ...DEFAULT_PERSONA, version: 1, updatedAt: timestamp };
+  }
+  const record = input as Record<string, unknown>;
+  const parsed = PersonaInputSchema.safeParse({
+    role: typeof record.role === 'string' ? record.role.slice(0, 40) : '',
+    style: record.style ?? 'default',
+    instructions: typeof record.instructions === 'string' ? record.instructions.slice(0, 500) : '',
+  });
+  const values = parsed.success ? parsed.data : DEFAULT_PERSONA;
+  return {
+    role: values.role,
+    style: values.style,
+    instructions: values.instructions,
+    version: typeof record.version === 'number' && Number.isFinite(record.version) ? Math.max(0, Math.trunc(record.version)) : 1,
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : timestamp,
+  };
+}
+
+function sanitizeQuickCommands(input: unknown, timestamp: string, options: StateFactoryOptions): QuickCommand[] {
+  if (!Array.isArray(input)) {
+    // v1.0 本地状态无快捷指令字段：按默认值播种 4 条预置（游客 / 未登录本机模式）
+    return createLocalPresetQuickCommands((index) => newId(`qc_${index}`, options), timestamp);
+  }
+  const result: QuickCommand[] = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    const parsed = QuickCommandSchema.safeParse(item);
+    if (!parsed.success) continue;
+    if (seen.has(parsed.data.id)) continue;
+    seen.add(parsed.data.id);
+    result.push(parsed.data);
+    if (result.length >= QUICK_COMMAND_LIMIT) break;
+  }
+  return result;
+}
+
+function sanitizeMeta(input: unknown): MessageMeta | undefined {
+  const parsed = MessageMetaSchema.safeParse(input);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /** 只保留安全元数据字段，从结构上丢弃 apiKey 等任何额外字段。 */
@@ -233,6 +289,7 @@ function sanitizeMessage(input: unknown, timestamp: string): ChatMessageItem | n
   const sources = sanitizeSources(record.sources);
   const artifact = sanitizeArtifact(record.artifact);
   const usage = sanitizeUsage(record.usage);
+  const meta = sanitizeMeta(record.meta);
   let status = sanitizeStatus(record.status);
   if (!status) {
     status = finishReason === 'error' || error ? 'error' : finishReason === 'stopped' ? 'stopped' : finishReason === 'refused' ? 'refused' : 'done';
@@ -254,6 +311,7 @@ function sanitizeMessage(input: unknown, timestamp: string): ChatMessageItem | n
     status,
     ...(error ? { error } : {}),
     ...(typeof record.serverMessageId === 'string' ? { serverMessageId: record.serverMessageId } : {}),
+    ...(meta ? { meta } : {}),
   };
 }
 
@@ -371,6 +429,8 @@ export function normalizeState(raw: unknown, options: StateFactoryOptions = {}):
     currentSessionId,
     webSearch,
     quota: sanitizeQuota(record.quota),
+    persona: sanitizePersona(record.persona, timestamp),
+    quickCommands: sanitizeQuickCommands(record.quickCommands, timestamp, options),
   };
 }
 
@@ -547,7 +607,12 @@ function messageTitleFromText(text: string): string {
 export function beginAssistantMessage(
   state: AppState,
   sessionId: string,
-  input: { modelRef: ModelRef; modelName?: string; modelSource?: 'builtin' | 'custom' | 'local' },
+  input: {
+    modelRef: ModelRef;
+    modelName?: string;
+    modelSource?: 'builtin' | 'custom' | 'local';
+    meta?: MessageMeta;
+  },
   options: StateFactoryOptions = {},
 ): { state: AppState; messageId: string } {
   const timestamp = nowIso(options);
@@ -562,6 +627,7 @@ export function beginAssistantMessage(
     modelName: input.modelName ?? resolved.name,
     modelSource: input.modelSource ?? resolved.source,
     status: 'streaming',
+    ...(input.meta ? { meta: input.meta } : {}),
   };
   const next = mapSession(state, sessionId, (session) => ({
     ...session,
@@ -606,7 +672,12 @@ export function applyStreamEvent(
   next = mapMessage(next, sessionId, messageId, (message) => {
     switch (event.type) {
       case 'message.started':
-        return { ...message, serverMessageId: event.messageId, status: 'streaming' };
+        return {
+          ...message,
+          serverMessageId: event.messageId,
+          status: 'streaming',
+          ...(event.meta ? { meta: event.meta } : {}),
+        };
       case 'step':
         return { ...message, steps: upsertStep(message.steps, event.step) };
       case 'delta':

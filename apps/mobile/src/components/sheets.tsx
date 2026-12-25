@@ -25,11 +25,13 @@ import { entitlementExpiryText } from '../core/iap';
 import { historySyncStatusText } from '../core/sync';
 import { getCurrentSession } from '../core/state';
 import { formatEstimate, quotaPlanName } from '../core/quota';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Button, Card, EmptyHint, Sheet } from './ui';
 import { MarkdownText } from './MarkdownText';
 
 export function ModelPickerSheet({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { state, sheet } = controller;
   const visible = sheet?.type === 'model';
   const currentKey = `${state.currentModel.source}:${state.currentModel.id}`;
@@ -98,6 +100,8 @@ export function ModelPickerSheet({ controller }: { controller: AppController }) 
 }
 
 export function AgentPickerSheet({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const visible = controller.sheet?.type === 'agent';
   return (
     <Sheet visible={visible} title="切换智能体" onClose={controller.closeSheet}>
@@ -132,6 +136,8 @@ export function AgentPickerSheet({ controller }: { controller: AppController }) 
 }
 
 export function UpgradeSheet({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const visible = controller.sheet?.type === 'upgrade';
   const pro = QUOTA_PLANS.pro;
   const plan = controller.state.quota?.plan ?? controller.auth?.user.plan ?? 'free';
@@ -229,6 +235,8 @@ export function UpgradeSheet({ controller }: { controller: AppController }) {
 }
 
 export function QuotaSheet({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const sheet = controller.sheet;
   const visible = sheet?.type === 'quota';
   const details = sheet?.type === 'quota' ? sheet.details : undefined;
@@ -272,6 +280,8 @@ export function QuotaSheet({ controller }: { controller: AppController }) {
 }
 
 export function SessionSheet({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const visible = controller.sheet?.type === 'sessions';
   const agentId = controller.state.currentAgent;
   const sessions = controller.state.sessions[agentId];
@@ -297,7 +307,7 @@ export function SessionSheet({ controller }: { controller: AppController }) {
         </View>
         {controller.auth ? (
           syncBusy ? (
-            <ActivityIndicator size="small" color={colors.primary} />
+            <ActivityIndicator size="small" color={tokens.accent.primary} />
           ) : (
             <Pressable
               onPress={controller.syncHistory}
@@ -379,6 +389,8 @@ export function SessionSheet({ controller }: { controller: AppController }) {
 }
 
 export function ShareSheet({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const sheet = controller.sheet;
   const visible = sheet?.type === 'share';
   const target = sheet?.type === 'share' ? sheet.target : null;
@@ -433,6 +445,8 @@ export function ShareSheet({ controller }: { controller: AppController }) {
 }
 
 export function SourceDetailModal({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const source: Source | null = controller.sourceDetail;
   const [loading, setLoading] = useState(false);
   const [chunkContent, setChunkContent] = useState<string | null>(null);
@@ -513,7 +527,7 @@ export function SourceDetailModal({ controller }: { controller: AppController })
           <ScrollView style={styles.modalScroll}>
             {loading ? (
               <View style={styles.loadingRow}>
-                <ActivityIndicator size="small" color={colors.primary} />
+                <ActivityIndicator size="small" color={tokens.accent.primary} />
                 <Text style={styles.optionSub}>正在加载原文分块…</Text>
               </View>
             ) : null}
@@ -548,6 +562,8 @@ export function SourceDetailModal({ controller }: { controller: AppController })
 }
 
 export function ArtifactPreviewModal({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const artifact: Artifact | null = controller.artifactPreview;
   const [exportingFormat, setExportingFormat] = useState<'md' | 'pdf' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -622,10 +638,11 @@ export function ArtifactPreviewModal({ controller }: { controller: AppController
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   mt: { marginTop: spacing.sm },
-  sheetSection: { fontSize: 12, fontWeight: '700', color: colors.muted, marginTop: spacing.sm, marginBottom: spacing.xs },
+  sheetSection: { fontSize: fs(12), fontWeight: '700', color: t.text.tertiary, marginTop: spacing.sm, marginBottom: spacing.xs },
   option: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -633,27 +650,27 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     marginBottom: spacing.sm,
   },
-  optionActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
-  optionTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
-  optionSub: { fontSize: 12, color: colors.muted, lineHeight: 18 },
-  orb: { width: 20, height: 20, borderRadius: 7, backgroundColor: colors.amber },
-  orbTeal: { backgroundColor: colors.primary },
-  orbBlue: { backgroundColor: colors.blue },
-  orbGreen: { backgroundColor: '#3f8f5f' },
-  check: { fontSize: 12, color: colors.primary, fontWeight: '700' },
+  optionActive: { borderColor: t.accent.primary, backgroundColor: t.accent.soft },
+  optionTitle: { fontSize: fs(14), fontWeight: '600', color: t.text.primary },
+  optionSub: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
+  orb: { width: 20, height: 20, borderRadius: 7, backgroundColor: t.status.warning },
+  orbTeal: { backgroundColor: t.accent.primary },
+  orbBlue: { backgroundColor: t.status.info },
+  orbGreen: { backgroundColor: t.status.success },
+  check: { fontSize: fs(12), color: t.accent.primary, fontWeight: '700' },
   noteBox: {
     marginTop: spacing.md,
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.md,
     padding: spacing.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
   },
-  noteText: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  noteText: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
   shareToggle: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -662,15 +679,15 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
   },
-  shareToggleActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  shareToggleActive: { borderColor: t.accent.primary, backgroundColor: t.accent.soft },
   actionRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
-  price: { fontSize: 26, fontWeight: '700', color: colors.ink },
-  priceSub: { fontSize: 13, fontWeight: '400', color: colors.muted },
-  feature: { fontSize: 13, color: colors.ink, lineHeight: 20 },
-  quotaTitle: { fontSize: 16, fontWeight: '700', color: colors.ink, marginBottom: 4 },
+  price: { fontSize: fs(26), fontWeight: '700', color: t.text.primary },
+  priceSub: { fontSize: fs(13), fontWeight: '400', color: t.text.tertiary },
+  feature: { fontSize: fs(13), color: t.text.primary, lineHeight: fs(20) },
+  quotaTitle: { fontSize: fs(16), fontWeight: '700', color: t.text.primary, marginBottom: 4 },
   sessionList: { marginTop: spacing.md, gap: spacing.sm },
   syncBox: {
     flexDirection: 'row',
@@ -680,21 +697,21 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceMuted,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.subtle,
   },
-  syncBoxError: { borderColor: colors.dangerSoft, backgroundColor: colors.dangerSoft },
-  syncTitle: { fontSize: 12, fontWeight: '700', color: colors.ink, marginBottom: 2 },
-  syncErrorText: { color: colors.danger },
+  syncBoxError: { borderColor: t.status.dangerSoft, backgroundColor: t.status.dangerSoft },
+  syncTitle: { fontSize: fs(12), fontWeight: '700', color: t.text.primary, marginBottom: 2 },
+  syncErrorText: { color: t.status.danger },
   syncButton: {
     borderWidth: 1,
-    borderColor: colors.primary,
+    borderColor: t.accent.primary,
     borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
   },
-  syncButtonText: { fontSize: 12, color: colors.primary, fontWeight: '700' },
+  syncButtonText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '700' },
   sessionItem: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -702,34 +719,34 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
   },
   modalRoot: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
-  modalBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(15,25,22,0.5)' },
+  modalBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: t.overlay.backdrop },
   modalCard: {
     width: '100%',
     maxWidth: 420,
     maxHeight: '78%',
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     padding: spacing.lg,
     gap: spacing.sm,
   },
   modalHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
-  modalTitle: { fontSize: 16, fontWeight: '700', color: colors.ink, flex: 1 },
+  modalTitle: { fontSize: fs(16), fontWeight: '700', color: t.text.primary, flex: 1 },
   modalClose: { paddingHorizontal: 6 },
-  modalCloseText: { fontSize: 22, color: colors.muted, lineHeight: 24 },
+  modalCloseText: { fontSize: fs(22), color: t.text.tertiary, lineHeight: fs(24) },
   modalScroll: { maxHeight: 260 },
-  sourceLocator: { fontSize: 12, color: colors.primary, fontWeight: '700' },
-  quoteBox: { backgroundColor: colors.primarySoft, borderRadius: radius.md, padding: spacing.md, gap: 4 },
-  quoteLabel: { fontSize: 11, fontWeight: '700', color: colors.muted },
-  quoteText: { fontSize: 13, color: colors.ink, lineHeight: 20 },
-  chunkText: { fontSize: 13, color: colors.ink, lineHeight: 21 },
+  sourceLocator: { fontSize: fs(12), color: t.accent.primary, fontWeight: '700' },
+  quoteBox: { backgroundColor: t.accent.soft, borderRadius: radius.md, padding: spacing.md, gap: 4 },
+  quoteLabel: { fontSize: fs(11), fontWeight: '700', color: t.text.tertiary },
+  quoteText: { fontSize: fs(13), color: t.text.primary, lineHeight: fs(20) },
+  chunkText: { fontSize: fs(13), color: t.text.primary, lineHeight: fs(21) },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   previewRoot: { flex: 1, justifyContent: 'flex-end' },
   previewCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
     padding: spacing.lg,
@@ -737,6 +754,7 @@ const styles = StyleSheet.create({
     maxHeight: '86%',
     gap: spacing.sm,
   },
-  previewScroll: { maxHeight: 360, backgroundColor: colors.surfaceMuted, borderRadius: radius.md, padding: spacing.md },
-  exportError: { fontSize: 12, color: colors.danger },
-});
+  previewScroll: { maxHeight: 360, backgroundColor: t.bg.subtle, borderRadius: radius.md, padding: spacing.md },
+  exportError: { fontSize: fs(12), color: t.status.danger },
+  });
+}

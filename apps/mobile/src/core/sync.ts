@@ -109,6 +109,7 @@ function mergeAssistantFields(
   const usage = remote.usage ?? existing?.usage;
   const artifactId = remote.artifactId ?? existing?.artifactId;
   const error = finishReason === 'error' ? existing?.error : undefined;
+  const meta = remote.meta ?? existing?.meta;
   return {
     ...base,
     ...(modelRef ? { modelRef } : {}),
@@ -126,6 +127,7 @@ function mergeAssistantFields(
     ...(finishReason ? { finishReason } : {}),
     status,
     ...(error ? { error } : {}),
+    ...(meta ? { meta } : {}),
     serverMessageId: remote.id,
   };
 }

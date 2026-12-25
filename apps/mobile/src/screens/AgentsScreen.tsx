@@ -1,10 +1,12 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { AGENTS, P1_AGENTS, getBuiltinModel } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Card, Screen, SectionLabel } from '../components/ui';
 
 export function AgentsScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const currentAgent = controller.state.currentAgent;
   return (
     <Screen contentStyle={styles.content}>
@@ -94,50 +96,52 @@ export function AgentsScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   content: { gap: spacing.sm },
   head: { gap: 4, marginBottom: spacing.xs },
-  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 26, fontWeight: '700', color: colors.ink },
-  subtitle: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(26), fontWeight: '700', color: t.text.primary },
+  subtitle: { fontSize: fs(13), color: t.text.tertiary, lineHeight: fs(19) },
   list: { gap: spacing.sm },
   agentCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: spacing.lg,
     gap: 8,
   },
-  agentCardCurrent: { borderColor: colors.primary, backgroundColor: '#f7fbf9' },
+  agentCardCurrent: { borderColor: t.accent.primary, backgroundColor: t.accent.soft },
   agentCardHead: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
   agentTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
   agentIcon: {
     width: 36,
     height: 36,
     borderRadius: 12,
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
   },
-  agentIconCurrent: { backgroundColor: colors.primary, borderColor: colors.primary },
-  agentIconText: { fontSize: 15, fontWeight: '700', color: colors.ink },
-  agentIconTextCurrent: { color: colors.white },
-  agentName: { fontSize: 15, fontWeight: '700', color: colors.ink },
-  agentDesc: { fontSize: 12, color: colors.muted, marginTop: 2 },
-  useText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  agentIconCurrent: { backgroundColor: t.accent.primary, borderColor: t.accent.primary },
+  agentIconText: { fontSize: fs(15), fontWeight: '700', color: t.text.primary },
+  agentIconTextCurrent: { color: t.accent.onAccent },
+  agentName: { fontSize: fs(15), fontWeight: '700', color: t.text.primary },
+  agentDesc: { fontSize: fs(12), color: t.text.tertiary, marginTop: 2 },
+  useText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  tag: { backgroundColor: colors.primarySoft, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 },
-  tagText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-  agentMeta: { fontSize: 11, color: colors.muted, lineHeight: 16 },
-  agentHint: { fontSize: 11, color: colors.muted, lineHeight: 17 },
+  tag: { backgroundColor: t.accent.soft, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 },
+  tagText: { fontSize: fs(11), color: t.accent.primary, fontWeight: '600' },
+  agentMeta: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16) },
+  agentHint: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(17) },
   p1Card: { opacity: 0.7, marginTop: spacing.xs },
-  p1Icon: { backgroundColor: colors.surfaceMuted },
-  p1Text: { color: colors.muted },
+  p1Icon: { backgroundColor: t.bg.subtle },
+  p1Text: { color: t.text.tertiary },
   noteCard: { marginTop: spacing.sm },
-  noteTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },
-  noteText: { fontSize: 12, color: colors.muted, lineHeight: 18 },
-});
+  noteTitle: { fontSize: fs(13), fontWeight: '700', color: t.text.primary },
+  noteText: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
+  });
+}

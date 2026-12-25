@@ -13,7 +13,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import { colors, radius, spacing } from '../theme';
+import { BRAND_COVER, radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 
 const TOP_INSET = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 24) + 8 : 54;
 
@@ -28,6 +28,8 @@ export function Screen({
   scroll?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
 }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const inner = <View style={[styles.screenContent, !scroll && styles.flex, contentStyle]}>{children}</View>;
   return (
     <View style={[styles.screen, dark && styles.screenDark]}>
@@ -66,6 +68,8 @@ export function Button({
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
 }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const isDisabled = disabled || loading;
   return (
     <Pressable
@@ -89,7 +93,15 @@ export function Button({
       {loading ? (
         <ActivityIndicator
           size="small"
-          color={variant === 'primary' || variant === 'danger' || variant === 'light' ? colors.white : colors.primary}
+          color={
+            variant === 'light'
+              ? BRAND_COVER.onAccent
+              : variant === 'lightGhost'
+                ? BRAND_COVER.text
+                : variant === 'primary' || variant === 'danger'
+                  ? tokens.accent.onAccent
+                  : tokens.accent.primary
+          }
         />
       ) : (
         <Text
@@ -113,6 +125,8 @@ export function Button({
 }
 
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return <View style={[styles.card, style]}>{children}</View>;
 }
 
@@ -123,6 +137,8 @@ export function Badge({
   label: string;
   tone?: 'neutral' | 'primary' | 'amber' | 'blue' | 'danger';
 }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <View
       style={[
@@ -159,6 +175,8 @@ export function Chip({
   disabled?: boolean;
   onPress: () => void;
 }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <Pressable
       accessibilityRole="button"
@@ -172,14 +190,16 @@ export function Chip({
 }
 
 export function ProgressBar({ percent, tone = 'primary' }: { percent: number; tone?: 'primary' | 'amber' | 'danger' }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const width = `${Math.max(0, Math.min(100, percent))}%` as `${number}%`;
   return (
     <View style={styles.progressTrack}>
       <View
         style={[
           styles.progressFill,
-          tone === 'amber' && { backgroundColor: colors.amber },
-          tone === 'danger' && { backgroundColor: colors.danger },
+          tone === 'amber' && { backgroundColor: tokens.status.warning },
+          tone === 'danger' && { backgroundColor: tokens.status.danger },
           { width },
         ]}
       />
@@ -188,6 +208,8 @@ export function ProgressBar({ percent, tone = 'primary' }: { percent: number; to
 }
 
 export function SectionLabel({ title, hint }: { title: string; hint?: string }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <View style={styles.sectionLabel}>
       <Text style={styles.sectionLabelText}>{title}</Text>
@@ -207,6 +229,8 @@ export function Sheet({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.sheetRoot}>
@@ -249,6 +273,8 @@ export function ConfirmDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel} statusBarTranslucent>
       <View style={styles.dialogRoot}>
@@ -274,6 +300,8 @@ export function ConfirmDialog({
 }
 
 export function Toast({ message, kind = 'ok' }: { message: string; kind?: 'ok' | 'warn' }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return (
     <View pointerEvents="none" style={styles.toastWrap}>
       <View style={[styles.toast, kind === 'warn' && styles.toastWarn]}>
@@ -284,17 +312,22 @@ export function Toast({ message, kind = 'ok' }: { message: string; kind?: 'ok' |
 }
 
 export function EmptyHint({ text }: { text: string }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return <Text style={styles.emptyHint}>{text}</Text>;
 }
 
 export function ErrorText({ text }: { text: string }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   return <Text style={styles.errorText}>{text}</Text>;
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
-  screen: { flex: 1, backgroundColor: colors.bg },
-  screenDark: { backgroundColor: colors.primaryDark },
+  screen: { flex: 1, backgroundColor: t.bg.canvas },
+  screenDark: { backgroundColor: BRAND_COVER.background },
   scrollContent: { flexGrow: 1 },
   screenContent: { paddingTop: TOP_INSET, paddingHorizontal: spacing.lg, paddingBottom: 24 },
   button: {
@@ -306,66 +339,66 @@ const styles = StyleSheet.create({
     minHeight: 44,
   },
   buttonSm: { paddingVertical: 8, paddingHorizontal: spacing.md, minHeight: 36 },
-  buttonPrimary: { backgroundColor: colors.primary },
-  buttonSecondary: { borderWidth: 1, borderColor: colors.primary, backgroundColor: 'transparent' },
+  buttonPrimary: { backgroundColor: t.accent.primary },
+  buttonSecondary: { borderWidth: 1, borderColor: t.accent.primary, backgroundColor: 'transparent' },
   buttonGhost: { backgroundColor: 'transparent' },
-  buttonDanger: { backgroundColor: colors.danger },
-  buttonLight: { backgroundColor: colors.white },
-  buttonLightGhost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.darkBorder },
+  buttonDanger: { backgroundColor: t.status.danger },
+  buttonLight: { backgroundColor: BRAND_COVER.text },
+  buttonLightGhost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: BRAND_COVER.border },
   buttonDisabled: { opacity: 0.5 },
   buttonPressed: { opacity: 0.8 },
-  buttonText: { fontSize: 15, fontWeight: '600', color: colors.white },
-  buttonTextSm: { fontSize: 13 },
-  buttonTextPrimary: { color: colors.white },
-  buttonTextSecondary: { color: colors.primary },
-  buttonTextGhost: { color: colors.primary },
-  buttonTextLight: { color: colors.primaryDark },
-  buttonTextLightGhost: { color: colors.white },
+  buttonText: { fontSize: fs(15), fontWeight: '600', color: t.accent.onAccent },
+  buttonTextSm: { fontSize: fs(13) },
+  buttonTextPrimary: { color: t.accent.onAccent },
+  buttonTextSecondary: { color: t.accent.primary },
+  buttonTextGhost: { color: t.accent.primary },
+  buttonTextLight: { color: BRAND_COVER.onAccent },
+  buttonTextLightGhost: { color: BRAND_COVER.text },
   card: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     padding: spacing.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     gap: spacing.sm,
   },
   badge: {
     alignSelf: 'flex-start',
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.pill,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
   },
-  badgePrimary: { backgroundColor: colors.primarySoft, borderColor: colors.primarySoft },
-  badgeAmber: { backgroundColor: colors.amberSoft, borderColor: colors.amberSoft },
-  badgeBlue: { backgroundColor: colors.blueSoft, borderColor: colors.blueSoft },
-  badgeDanger: { backgroundColor: colors.dangerSoft, borderColor: colors.dangerSoft },
-  badgeText: { fontSize: 11, color: colors.muted, fontWeight: '600' },
-  badgeTextPrimary: { color: colors.primary },
-  badgeTextAmber: { color: colors.amber },
-  badgeTextBlue: { color: colors.blue },
-  badgeTextDanger: { color: colors.danger },
+  badgePrimary: { backgroundColor: t.accent.soft, borderColor: t.accent.soft },
+  badgeAmber: { backgroundColor: t.status.warningSoft, borderColor: t.status.warningSoft },
+  badgeBlue: { backgroundColor: t.status.infoSoft, borderColor: t.status.infoSoft },
+  badgeDanger: { backgroundColor: t.status.dangerSoft, borderColor: t.status.dangerSoft },
+  badgeText: { fontSize: fs(11), color: t.text.tertiary, fontWeight: '600' },
+  badgeTextPrimary: { color: t.accent.primary },
+  badgeTextAmber: { color: t.status.warning },
+  badgeTextBlue: { color: t.status.info },
+  badgeTextDanger: { color: t.status.danger },
   chip: {
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
   },
-  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipActive: { backgroundColor: t.accent.primary, borderColor: t.accent.primary },
   chipDisabled: { opacity: 0.5 },
-  chipText: { fontSize: 12, color: colors.ink },
-  chipTextActive: { color: colors.white, fontWeight: '600' },
+  chipText: { fontSize: fs(12), color: t.text.primary },
+  chipTextActive: { color: t.accent.onAccent, fontWeight: '600' },
   progressTrack: {
     height: 8,
     borderRadius: radius.pill,
-    backgroundColor: colors.border,
+    backgroundColor: t.border.default,
     overflow: 'hidden',
   },
-  progressFill: { height: '100%', backgroundColor: colors.primary, borderRadius: radius.pill },
+  progressFill: { height: '100%', backgroundColor: t.accent.primary, borderRadius: radius.pill },
   sectionLabel: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -373,12 +406,12 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     marginBottom: spacing.xs,
   },
-  sectionLabelText: { fontSize: 13, fontWeight: '700', color: colors.muted, letterSpacing: 0.4 },
-  sectionLabelHint: { fontSize: 11, color: colors.muted },
+  sectionLabelText: { fontSize: fs(13), fontWeight: '700', color: t.text.tertiary, letterSpacing: 0.4 },
+  sectionLabelHint: { fontSize: fs(11), color: t.text.tertiary },
   sheetRoot: { flex: 1, justifyContent: 'flex-end' },
-  sheetBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(15,25,22,0.45)' },
+  sheetBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: t.overlay.backdrop },
   sheetCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
     paddingHorizontal: spacing.lg,
@@ -391,38 +424,39 @@ const styles = StyleSheet.create({
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: colors.border,
+    backgroundColor: t.border.default,
     marginBottom: spacing.sm,
   },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
-  sheetTitle: { fontSize: 17, fontWeight: '700', color: colors.ink, flex: 1 },
+  sheetTitle: { fontSize: fs(17), fontWeight: '700', color: t.text.primary, flex: 1 },
   closeButton: { padding: 6 },
-  closeButtonText: { fontSize: 22, color: colors.muted, lineHeight: 24 },
+  closeButtonText: { fontSize: fs(22), color: t.text.tertiary, lineHeight: fs(24) },
   sheetBody: { flexGrow: 0, flexShrink: 1 },
   dialogRoot: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
-  dialogBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(15,25,22,0.5)' },
+  dialogBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: t.overlay.backdrop },
   dialogCard: {
     width: '100%',
     maxWidth: 380,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     padding: spacing.xl,
     gap: spacing.md,
   },
-  dialogTitle: { fontSize: 18, fontWeight: '700', color: colors.ink },
-  dialogMessage: { fontSize: 14, color: colors.muted, lineHeight: 21 },
+  dialogTitle: { fontSize: fs(18), fontWeight: '700', color: t.text.primary },
+  dialogMessage: { fontSize: fs(14), color: t.text.tertiary, lineHeight: fs(21) },
   dialogActions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
   dialogButton: { flex: 1 },
   toastWrap: { position: 'absolute', left: 0, right: 0, bottom: 92, alignItems: 'center', paddingHorizontal: spacing.lg },
   toast: {
-    backgroundColor: 'rgba(22,42,36,0.94)',
+    backgroundColor: t.code.background,
     borderRadius: radius.pill,
     paddingVertical: 10,
     paddingHorizontal: spacing.lg,
     maxWidth: '100%',
   },
-  toastWarn: { backgroundColor: 'rgba(150,40,30,0.95)' },
-  toastText: { color: colors.white, fontSize: 13, textAlign: 'center' },
-  emptyHint: { fontSize: 13, color: colors.muted, lineHeight: 20 },
-  errorText: { fontSize: 12, color: colors.danger, lineHeight: 17 },
-});
+  toastWarn: { backgroundColor: t.status.danger },
+  toastText: { color: t.accent.onAccent, fontSize: fs(13), textAlign: 'center' },
+  emptyHint: { fontSize: fs(13), color: t.text.tertiary, lineHeight: fs(20) },
+  errorText: { fontSize: fs(12), color: t.status.danger, lineHeight: fs(17) },
+  });
+}

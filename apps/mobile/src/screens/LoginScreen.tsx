@@ -7,10 +7,12 @@ import {
 } from '@yai/shared';
 import { ApiError } from '../api/errors';
 import type { AppController } from '../hooks/useAppController';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Button, Chip, Screen } from '../components/ui';
 
 export function LoginScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const [channel, setChannel] = useState<AuthChannel>('phone');
   const [target, setTarget] = useState('');
   const [code, setCode] = useState('');
@@ -136,7 +138,7 @@ export function LoginScreen({ controller }: { controller: AppController }) {
               setError(null);
             }}
             placeholder={channel === 'phone' ? '例如 +8613800000000' : 'name@example.com'}
-            placeholderTextColor="#9a9a94"
+            placeholderTextColor={tokens.text.disabled}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType={channel === 'phone' ? 'phone-pad' : 'email-address'}
@@ -152,7 +154,7 @@ export function LoginScreen({ controller }: { controller: AppController }) {
                 setError(null);
               }}
               placeholder="6 位数字"
-              placeholderTextColor="#9a9a94"
+              placeholderTextColor={tokens.text.disabled}
               keyboardType="number-pad"
               maxLength={6}
             />
@@ -200,59 +202,61 @@ export function LoginScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
+  root: { flex: 1, backgroundColor: t.bg.canvas },
   content: { gap: spacing.md, paddingBottom: 32 },
   topRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
-  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 26, fontWeight: '700', color: colors.ink, marginTop: 2 },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(26), fontWeight: '700', color: t.text.primary, marginTop: 2 },
   closeButton: { paddingHorizontal: 10, paddingVertical: 6 },
-  closeText: { fontSize: 13, color: colors.primary, fontWeight: '600' },
-  subtitle: { fontSize: 13, color: colors.muted, lineHeight: 20 },
+  closeText: { fontSize: fs(13), color: t.accent.primary, fontWeight: '600' },
+  subtitle: { fontSize: fs(13), color: t.text.tertiary, lineHeight: fs(20) },
   reasonBox: {
-    backgroundColor: colors.amberSoft,
+    backgroundColor: t.status.warningSoft,
     borderRadius: radius.md,
     padding: spacing.md,
     borderWidth: 1,
-    borderColor: '#f2dfbf',
+    borderColor: t.border.default,
   },
-  reasonText: { fontSize: 12, color: '#6b4d1d', lineHeight: 18 },
+  reasonText: { fontSize: fs(12), color: t.status.warning, lineHeight: fs(18) },
   form: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: spacing.lg,
     gap: spacing.sm,
   },
-  label: { fontSize: 12, fontWeight: '700', color: colors.ink, marginTop: 4 },
+  label: { fontSize: fs(12), fontWeight: '700', color: t.text.primary, marginTop: 4 },
   channels: { flexDirection: 'row', gap: spacing.sm },
   input: {
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
-    color: colors.ink,
-    backgroundColor: colors.surfaceMuted,
+    fontSize: fs(14),
+    color: t.text.primary,
+    backgroundColor: t.bg.subtle,
   },
   codeRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
   codeInput: { flex: 1 },
-  notice: { fontSize: 12, color: colors.primary, lineHeight: 18 },
-  devBox: { backgroundColor: colors.primarySoft, borderRadius: radius.md, padding: spacing.md },
-  devText: { fontSize: 12, color: colors.primaryDark, lineHeight: 18 },
-  error: { fontSize: 12, color: colors.danger, lineHeight: 18 },
+  notice: { fontSize: fs(12), color: t.accent.primary, lineHeight: fs(18) },
+  devBox: { backgroundColor: t.accent.soft, borderRadius: radius.md, padding: spacing.md },
+  devText: { fontSize: fs(12), color: t.accent.strong, lineHeight: fs(18) },
+  error: { fontSize: fs(12), color: t.status.danger, lineHeight: fs(18) },
   submit: { marginTop: spacing.xs },
   noteBox: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: spacing.md,
     gap: 4,
   },
-  noteTitle: { fontSize: 12, fontWeight: '700', color: colors.ink },
-  noteText: { fontSize: 11, color: colors.muted, lineHeight: 17 },
-  expires: { fontSize: 11, color: colors.muted, textAlign: 'center' },
-});
+  noteTitle: { fontSize: fs(12), fontWeight: '700', color: t.text.primary },
+  noteText: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(17) },
+  expires: { fontSize: fs(11), color: t.text.tertiary, textAlign: 'center' },
+  });
+}

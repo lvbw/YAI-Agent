@@ -3,10 +3,12 @@ import { BUILTIN_MODELS, QUOTA_PLANS, getProviderPreset } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
 import { hostFromBaseUrl } from '../core/models';
 import { quotaPercent, quotaPlanName, quotaStateLabel, quotaSummaryLabel } from '../core/quota';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Button, Card, EmptyHint, ProgressBar, Screen, SectionLabel } from '../components/ui';
 
 export function ModelsScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { state, auth, streaming } = controller;
   const quota = state.quota;
   const plan = quota?.plan ?? auth?.user.plan ?? 'free';
@@ -158,61 +160,62 @@ export function ModelsScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   content: { gap: spacing.sm },
   head: { gap: 4, marginBottom: spacing.xs },
-  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 26, fontWeight: '700', color: colors.ink },
-  subtitle: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(26), fontWeight: '700', color: t.text.primary },
+  subtitle: { fontSize: fs(13), color: t.text.tertiary, lineHeight: fs(19) },
   quotaTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  quotaLabel: { fontSize: 13, fontWeight: '700', color: colors.ink },
+  quotaLabel: { fontSize: fs(13), fontWeight: '700', color: t.text.primary },
   quotaNumRow: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
-  quotaPercent: { fontSize: 28, fontWeight: '700', color: colors.ink },
-  quotaDetail: { fontSize: 12, color: colors.muted },
-  quotaState: { fontSize: 11, color: colors.muted, lineHeight: 16 },
+  quotaPercent: { fontSize: fs(28), fontWeight: '700', color: t.text.primary },
+  quotaDetail: { fontSize: fs(12), color: t.text.tertiary },
+  quotaState: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16) },
   upgradeLink: { paddingVertical: 4 },
-  upgradeLinkText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  upgradeLinkText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
   modelCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: spacing.md,
     gap: 8,
   },
-  modelCardActive: { borderColor: colors.primary, backgroundColor: '#f7fbf9' },
+  modelCardActive: { borderColor: t.accent.primary, backgroundColor: t.accent.soft },
   modelMain: { gap: 8 },
   modelHead: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
   modelTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
   orb: { width: 24, height: 24, borderRadius: 8 },
-  orbAmber: { backgroundColor: '#f0b45b' },
-  orbTeal: { backgroundColor: colors.primary },
-  orbGreen: { backgroundColor: '#5fc08b' },
-  orbBlue: { backgroundColor: '#6da8d6' },
-  modelName: { fontSize: 14, fontWeight: '700', color: colors.ink },
-  modelDesc: { fontSize: 12, color: colors.muted, marginTop: 1 },
+  orbAmber: { backgroundColor: t.status.warning },
+  orbTeal: { backgroundColor: t.accent.primary },
+  orbGreen: { backgroundColor: t.status.success },
+  orbBlue: { backgroundColor: t.status.info },
+  modelName: { fontSize: fs(14), fontWeight: '700', color: t.text.primary },
+  modelDesc: { fontSize: fs(12), color: t.text.tertiary, marginTop: 1 },
   modelMetaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  modelMeta: { fontSize: 11, color: colors.muted },
+  modelMeta: { fontSize: fs(11), color: t.text.tertiary },
   deleteButton: {
     alignSelf: 'flex-end',
     borderWidth: 1,
-    borderColor: colors.danger,
+    borderColor: t.status.danger,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
-  deleteText: { fontSize: 11, color: colors.danger, fontWeight: '600' },
+  deleteText: { fontSize: fs(11), color: t.status.danger, fontWeight: '600' },
   emptyWrap: { paddingVertical: spacing.sm },
   addCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderStyle: 'dashed',
-    borderColor: colors.primary,
+    borderColor: t.accent.primary,
     padding: spacing.md,
     marginTop: spacing.xs,
   },
@@ -220,23 +223,24 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 10,
-    backgroundColor: colors.primarySoft,
+    backgroundColor: t.accent.soft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  addIconText: { fontSize: 18, color: colors.primary, fontWeight: '700' },
-  addTitle: { fontSize: 14, fontWeight: '700', color: colors.ink },
-  addSub: { fontSize: 11, color: colors.muted, lineHeight: 16 },
-  chevron: { fontSize: 18, color: colors.primary },
+  addIconText: { fontSize: fs(18), color: t.accent.primary, fontWeight: '700' },
+  addTitle: { fontSize: fs(14), fontWeight: '700', color: t.text.primary },
+  addSub: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16) },
+  chevron: { fontSize: fs(18), color: t.accent.primary },
   byokBand: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: spacing.md,
     gap: 4,
     marginTop: spacing.sm,
   },
-  byokTitle: { fontSize: 13, fontWeight: '700', color: colors.primary },
-  byokText: { fontSize: 12, color: colors.muted, lineHeight: 18 },
-});
+  byokTitle: { fontSize: fs(13), fontWeight: '700', color: t.accent.primary },
+  byokText: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
+  });
+}

@@ -15,7 +15,7 @@ import { formatBytes } from '../core/format';
 import { dataDestinationText, resolveModel } from '../core/models';
 import { quotaPercent } from '../core/quota';
 import { getCurrentSession } from '../core/state';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { MessageItem } from '../components/MessageItem';
 import { Screen } from '../components/ui';
 
@@ -52,6 +52,8 @@ function welcomeText(agentId: AgentId, readyDocs: number): string {
 }
 
 export function ChatScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { state, streaming, uploading } = controller;
   const [input, setInput] = useState('');
   const scrollRef = useRef<ScrollViewInstance | null>(null);
@@ -120,6 +122,9 @@ export function ChatScreen({ controller }: { controller: AppController }) {
               }`
             : ' · 仅文本对话'}
         </Text>
+        {resolved.source !== 'builtin' ? (
+          <Text style={styles.contextText}>人设文本会随请求发往服务商（不包含 Key）。</Text>
+        ) : null}
         {(agentId === 'research' || agentId === 'document') && resolved.source !== 'builtin' ? (
           <Text style={styles.contextWarn}>
             {agentId === 'research' ? '研究' : '文档'}任务由内置模型执行：发送前会确认切换到内置模型，不会自动回退或扣费。
@@ -205,7 +210,7 @@ export function ChatScreen({ controller }: { controller: AppController }) {
               accessibilityLabel="加载更早的云端消息"
             >
               {controller.olderMessagesLoading ? (
-                <ActivityIndicator size="small" color={colors.primary} />
+                <ActivityIndicator size="small" color={tokens.accent.primary} />
               ) : null}
               <Text style={styles.olderButtonText}>
                 {controller.olderMessagesLoading
@@ -286,7 +291,7 @@ export function ChatScreen({ controller }: { controller: AppController }) {
             value={input}
             onChangeText={setInput}
             placeholder={PLACEHOLDERS[agentId]}
-            placeholderTextColor="#9a9a94"
+            placeholderTextColor={tokens.text.disabled}
             multiline
             maxLength={8000}
             editable={!streaming}
@@ -301,7 +306,7 @@ export function ChatScreen({ controller }: { controller: AppController }) {
                   accessibilityLabel="添加文件"
                 >
                   {uploading ? (
-                    <ActivityIndicator size="small" color={colors.primary} />
+                    <ActivityIndicator size="small" color={tokens.accent.primary} />
                   ) : (
                     <Text style={styles.toolButtonText}>＋ 文件</Text>
                   )}
@@ -346,7 +351,8 @@ export function ChatScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   screenContent: { paddingBottom: 0, paddingHorizontal: 0 },
   header: {
@@ -358,35 +364,35 @@ const styles = StyleSheet.create({
   },
   headerPill: {
     flex: 1,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
-  headerPillLabel: { fontSize: 10, color: colors.muted },
-  headerPillValue: { fontSize: 13, fontWeight: '700', color: colors.ink },
+  headerPillLabel: { fontSize: fs(10), color: t.text.tertiary },
+  headerPillValue: { fontSize: fs(13), fontWeight: '700', color: t.text.primary },
   headerIconButton: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     paddingHorizontal: 12,
     paddingVertical: 12,
   },
-  headerIconText: { fontSize: 12, fontWeight: '700', color: colors.primary },
+  headerIconText: { fontSize: fs(12), fontWeight: '700', color: t.accent.primary },
   contextBar: {
     marginHorizontal: spacing.lg,
     marginTop: spacing.sm,
-    backgroundColor: colors.primarySoft,
+    backgroundColor: t.accent.soft,
     borderRadius: radius.md,
     paddingHorizontal: 10,
     paddingVertical: 7,
     gap: 3,
   },
-  contextText: { fontSize: 11, color: colors.primaryDark, lineHeight: 16 },
-  contextWarn: { fontSize: 11, color: colors.amber, lineHeight: 16 },
+  contextText: { fontSize: fs(11), color: t.accent.strong, lineHeight: fs(16) },
+  contextWarn: { fontSize: fs(11), color: t.status.warning, lineHeight: fs(16) },
   sessionLine: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -395,44 +401,44 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     gap: 8,
   },
-  sessionTitle: { fontSize: 11, color: colors.muted, flex: 1 },
-  sessionMeta: { fontSize: 10, color: colors.muted },
+  sessionTitle: { fontSize: fs(11), color: t.text.tertiary, flex: 1 },
+  sessionMeta: { fontSize: fs(10), color: t.text.tertiary },
   docsBar: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
   docsRow: { gap: spacing.sm, paddingRight: spacing.lg },
   docChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     paddingHorizontal: 10,
     paddingVertical: 7,
     maxWidth: 260,
   },
-  docName: { fontSize: 12, fontWeight: '600', color: colors.ink },
-  docMeta: { fontSize: 10, color: colors.muted, marginTop: 1 },
-  docError: { fontSize: 10, color: colors.danger, marginTop: 1 },
-  docAction: { fontSize: 11, color: colors.primary, fontWeight: '700' },
-  docRemove: { fontSize: 18, color: colors.muted, paddingHorizontal: 2 },
+  docName: { fontSize: fs(12), fontWeight: '600', color: t.text.primary },
+  docMeta: { fontSize: fs(10), color: t.text.tertiary, marginTop: 1 },
+  docError: { fontSize: fs(10), color: t.status.danger, marginTop: 1 },
+  docAction: { fontSize: fs(11), color: t.accent.primary, fontWeight: '700' },
+  docRemove: { fontSize: fs(18), color: t.text.tertiary, paddingHorizontal: 2 },
   guideBox: {
-    backgroundColor: colors.amberSoft,
+    backgroundColor: t.status.warningSoft,
     borderRadius: radius.md,
     padding: spacing.md,
     gap: spacing.sm,
     borderWidth: 1,
-    borderColor: '#f2dfbf',
+    borderColor: t.border.default,
   },
-  guideText: { fontSize: 12, color: '#6b4d1d', lineHeight: 18 },
+  guideText: { fontSize: fs(12), color: t.status.warning, lineHeight: fs(18) },
   guideButton: {
     alignSelf: 'flex-start',
-    backgroundColor: colors.primary,
+    backgroundColor: t.accent.primary,
     borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-  guideButtonText: { fontSize: 12, color: colors.white, fontWeight: '600' },
+  guideButtonText: { fontSize: fs(12), color: t.accent.onAccent, fontWeight: '600' },
   messages: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   olderBox: { alignItems: 'center', gap: 4, marginBottom: spacing.sm },
   olderButton: {
@@ -440,56 +446,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
-  olderButtonText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-  olderError: { fontSize: 11, color: colors.danger },
+  olderButtonText: { fontSize: fs(11), color: t.accent.primary, fontWeight: '600' },
+  olderError: { fontSize: fs(11), color: t.status.danger },
   welcome: { gap: spacing.sm, paddingTop: spacing.lg },
-  welcomeEyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  welcomeTitle: { fontSize: 22, fontWeight: '700', color: colors.ink },
-  welcomeText: { fontSize: 14, color: colors.muted, lineHeight: 21 },
-  welcomeNote: { fontSize: 12, color: colors.primary, lineHeight: 18 },
+  welcomeEyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  welcomeTitle: { fontSize: fs(22), fontWeight: '700', color: t.text.primary },
+  welcomeText: { fontSize: fs(14), color: t.text.tertiary, lineHeight: fs(21) },
+  welcomeNote: { fontSize: fs(12), color: t.accent.primary, lineHeight: fs(18) },
   prompts: { gap: spacing.sm, marginTop: spacing.sm },
   promptChip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     paddingHorizontal: spacing.md,
     paddingVertical: 11,
   },
-  promptText: { fontSize: 13, color: colors.ink, flex: 1, lineHeight: 19 },
-  promptArrow: { fontSize: 16, color: colors.primary },
+  promptText: { fontSize: fs(13), color: t.text.primary, flex: 1, lineHeight: fs(19) },
+  promptArrow: { fontSize: fs(16), color: t.accent.primary },
   composer: {
     borderTopWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.bg,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.canvas,
     paddingHorizontal: spacing.md,
     paddingTop: spacing.sm,
     paddingBottom: spacing.md,
   },
   composerBox: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: 10,
     gap: 8,
   },
   input: {
     minHeight: 40,
     maxHeight: 110,
-    fontSize: 14,
-    color: colors.ink,
-    lineHeight: 20,
+    fontSize: fs(14),
+    color: t.text.primary,
+    lineHeight: fs(20),
     paddingHorizontal: 2,
     paddingTop: 2,
   },
@@ -497,27 +503,27 @@ const styles = StyleSheet.create({
   composerLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   toolButton: {
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     borderRadius: radius.pill,
     paddingHorizontal: 9,
     paddingVertical: 5,
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
   },
-  toolButtonActive: { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-  toolButtonText: { fontSize: 11, color: colors.muted, fontWeight: '600' },
-  toolButtonTextActive: { color: colors.primary },
+  toolButtonActive: { backgroundColor: t.accent.soft, borderColor: t.accent.primary },
+  toolButtonText: { fontSize: fs(11), color: t.text.tertiary, fontWeight: '600' },
+  toolButtonTextActive: { color: t.accent.primary },
   composerModel: {
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     paddingHorizontal: 9,
     paddingVertical: 5,
     maxWidth: 104,
   },
-  composerModelText: { fontSize: 11, color: colors.ink, fontWeight: '600' },
+  composerModelText: { fontSize: fs(11), color: t.text.primary, fontWeight: '600' },
   sendButton: {
-    backgroundColor: colors.primary,
+    backgroundColor: t.accent.primary,
     borderRadius: radius.pill,
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -525,6 +531,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   sendButtonDisabled: { opacity: 0.4 },
-  stopButton: { backgroundColor: colors.danger },
-  sendButtonText: { color: colors.white, fontSize: 12, fontWeight: '700' },
-});
+  stopButton: { backgroundColor: t.status.danger },
+  sendButtonText: { color: t.accent.onAccent, fontSize: fs(12), fontWeight: '700' },
+  });
+}

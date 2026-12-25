@@ -9,10 +9,12 @@ import {
   shareStatusTone,
   type ShareListItem,
 } from '../core/shares';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Button, Card, EmptyHint, ErrorText, Screen } from '../components/ui';
 
 export function SharesScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const [shares, setShares] = useState<ShareListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +71,7 @@ export function SharesScreen({ controller }: { controller: AppController }) {
           accessibilityLabel="刷新分享列表"
         >
           {refreshing ? (
-            <ActivityIndicator size="small" color={colors.primary} />
+            <ActivityIndicator size="small" color={tokens.accent.primary} />
           ) : (
             <Text style={styles.refreshText}>刷新</Text>
           )}
@@ -82,7 +84,7 @@ export function SharesScreen({ controller }: { controller: AppController }) {
 
       {firstLoading ? (
         <Card style={styles.stateCard}>
-          <ActivityIndicator size="small" color={colors.primary} />
+          <ActivityIndicator size="small" color={tokens.accent.primary} />
           <Text style={styles.stateText}>正在加载分享列表…</Text>
         </Card>
       ) : null}
@@ -181,47 +183,49 @@ export function SharesScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   content: { gap: spacing.sm },
   headRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   backButton: {
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
-  backText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  backText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
   head: { flex: 1, gap: 2 },
-  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 24, fontWeight: '700', color: colors.ink },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(24), fontWeight: '700', color: t.text.primary },
   refreshButton: {
     minWidth: 56,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-  refreshText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
-  subtitle: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  refreshText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
+  subtitle: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
   stateCard: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
-  stateTitle: { fontSize: 14, fontWeight: '700', color: colors.ink },
-  stateText: { fontSize: 12, color: colors.muted },
+  stateTitle: { fontSize: fs(14), fontWeight: '700', color: t.text.primary },
+  stateText: { fontSize: fs(12), color: t.text.tertiary },
   inlineError: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   list: { gap: spacing.sm },
   shareCard: { gap: spacing.xs },
   shareHead: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: spacing.sm },
-  shareTitle: { fontSize: 14, fontWeight: '700', color: colors.ink, flex: 1, lineHeight: 20 },
-  shareUrl: { fontSize: 12, color: colors.primary, lineHeight: 18 },
+  shareTitle: { fontSize: fs(14), fontWeight: '700', color: t.text.primary, flex: 1, lineHeight: fs(20) },
+  shareUrl: { fontSize: fs(12), color: t.accent.primary, lineHeight: fs(18) },
   shareMetaRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: spacing.xs },
-  shareMeta: { fontSize: 11, color: colors.muted },
-  shareMetaMuted: { color: colors.danger },
+  shareMeta: { fontSize: fs(11), color: t.text.tertiary },
+  shareMetaMuted: { color: t.status.danger },
   actionsRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
-  footNote: { fontSize: 11, color: colors.muted, lineHeight: 16, marginTop: spacing.xs },
-});
+  footNote: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16), marginTop: spacing.xs },
+  });
+}

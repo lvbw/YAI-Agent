@@ -5,7 +5,10 @@ import type {
   CustomModelMeta,
   DocumentSummary,
   ErrorAction,
+  MessageMeta,
   ModelRef,
+  Persona,
+  QuickCommand,
   QuotaSummary,
   Source,
   TaskStep,
@@ -50,6 +53,8 @@ export interface ChatMessageItem {
   attachmentIds?: string[];
   /** 服务端分配的消息 id（用于重新生成 / 重试时携带 regenerateOf）。 */
   serverMessageId?: string;
+  /** v1.1 消息元数据快照（人设标签 / 记忆条数 / 提示词版本）；旧消息不改写。 */
+  meta?: MessageMeta;
 }
 
 export interface ConversationSession {
@@ -73,6 +78,9 @@ export interface AppState {
   currentSessionId: Record<AgentId, string>;
   webSearch: Record<AgentId, boolean>;
   quota: QuotaSummary | null;
+  /** v1.1 个性化：账号级人设 / 快捷指令的本机缓存（外观仅设备本地，独立存储）。 */
+  persona: Persona;
+  quickCommands: QuickCommand[];
 }
 
 export interface IdFactory {

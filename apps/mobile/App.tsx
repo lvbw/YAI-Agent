@@ -1,7 +1,15 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useAppController, type ScreenName } from './src/hooks/useAppController';
-import { colors, radius, spacing } from './src/theme';
+import {
+  BRAND_COVER,
+  ThemeProvider,
+  radius,
+  spacing,
+  useTheme,
+  useThemedStyles,
+  type ThemeTokens,
+} from './src/theme';
 import { ConfirmDialog, Toast } from './src/components/ui';
 import {
   AgentPickerSheet,
@@ -31,14 +39,24 @@ const TABS: Array<{ id: ScreenName; label: string; mark: string }> = [
 ];
 
 export default function App() {
+  return (
+    <ThemeProvider>
+      <AppShell />
+    </ThemeProvider>
+  );
+}
+
+function AppShell() {
   const controller = useAppController();
   const { screen, hydrated } = controller;
+  const { tokens, resolved, ready, brandCover } = useTheme();
+  const styles = useThemedStyles(createStyles);
 
-  if (!hydrated) {
+  if (!hydrated || !ready) {
     return (
       <View style={styles.loading}>
-        <StatusBar style="dark" />
-        <ActivityIndicator size="large" color={colors.primary} />
+        <StatusBar style="light" />
+        <ActivityIndicator size="large" color={brandCover.accent} />
         <Text style={styles.loadingText}>正在加载本机数据…</Text>
       </View>
     );
@@ -46,7 +64,7 @@ export default function App() {
 
   return (
     <View style={styles.root}>
-      <StatusBar style={screen === 'launch' ? 'light' : 'dark'} />
+      <StatusBar style={screen === 'launch' ? 'light' : resolved.scheme === 'dark' ? 'light' : 'dark'} />
       <View style={styles.flex}>
         {screen === 'launch' ? <LaunchScreen controller={controller} /> : null}
         {screen === 'chat' ? <ChatScreen controller={controller} /> : null}
@@ -127,22 +145,23 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
-  root: { flex: 1, backgroundColor: colors.bg },
+  root: { flex: 1, backgroundColor: t.bg.canvas },
   loading: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.bg,
+    backgroundColor: BRAND_COVER.background,
     gap: spacing.md,
   },
-  loadingText: { fontSize: 13, color: colors.muted },
+  loadingText: { fontSize: fs(13), color: BRAND_COVER.textMuted },
   tabbar: {
     flexDirection: 'row',
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderTopWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     paddingTop: 8,
     paddingBottom: 18,
     paddingHorizontal: spacing.sm,
@@ -156,9 +175,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'transparent',
   },
-  tabMarkActive: { backgroundColor: colors.primarySoft },
-  tabMarkText: { fontSize: 12, fontWeight: '700', color: colors.muted },
-  tabMarkTextActive: { color: colors.primary },
-  tabLabel: { fontSize: 11, color: colors.muted },
-  tabLabelActive: { color: colors.primary, fontWeight: '700' },
-});
+  tabMarkActive: { backgroundColor: t.accent.soft },
+  tabMarkText: { fontSize: fs(12), fontWeight: '700', color: t.text.tertiary },
+  tabMarkTextActive: { color: t.accent.primary },
+  tabLabel: { fontSize: fs(11), color: t.text.tertiary },
+  tabLabelActive: { color: t.accent.primary, fontWeight: '700' },
+  });
+}

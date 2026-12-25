@@ -1,11 +1,16 @@
 import {
   AGENT_IDS,
+  DEFAULT_APPEARANCE,
   getAgent,
+  type Appearance,
   type Artifact,
   type AuthUser,
   type CustomModelMeta,
   type DocumentSummary,
+  type MessageMeta,
   type ModelRef,
+  type Persona,
+  type QuickCommand,
   type QuotaSummary,
   type Source,
   type TaskStep,
@@ -32,6 +37,7 @@ export interface ExportedMessage {
   status?: ChatMessageItem['status'];
   error?: { code: string; message: string };
   attachmentIds?: string[];
+  meta?: MessageMeta;
 }
 
 export interface ExportedSession {
@@ -55,6 +61,10 @@ export interface ExportBundle {
   customModels: CustomModelMeta[];
   quota: QuotaSummary | null;
   sessions: ExportedSession[];
+  /** v1.1 个性化：人设、快捷指令与设备级外观（完整导出不含 Key）。 */
+  persona: Persona;
+  quickCommands: QuickCommand[];
+  appearance: Appearance;
 }
 
 function exportMessage(message: ChatMessageItem): ExportedMessage {
@@ -76,6 +86,7 @@ function exportMessage(message: ChatMessageItem): ExportedMessage {
   if (message.status) result.status = message.status;
   if (message.error) result.error = { code: message.error.code, message: message.error.message };
   if (message.attachmentIds && message.attachmentIds.length > 0) result.attachmentIds = [...message.attachmentIds];
+  if (message.meta) result.meta = { ...message.meta };
   return result;
 }
 
@@ -87,6 +98,7 @@ export function buildExportBundle(
   state: AppState,
   user: AuthUser | null,
   exportedAt: string = new Date().toISOString(),
+  appearance: Appearance = DEFAULT_APPEARANCE,
 ): ExportBundle {
   const sessions: ExportedSession[] = [];
   for (const agentId of AGENT_IDS) {
@@ -124,6 +136,9 @@ export function buildExportBundle(
     customModels,
     quota: state.quota ? { ...state.quota } : null,
     sessions,
+    persona: { ...state.persona },
+    quickCommands: state.quickCommands.map((item) => ({ ...item })),
+    appearance: { ...appearance },
   };
 }
 

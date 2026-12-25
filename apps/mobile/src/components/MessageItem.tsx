@@ -7,7 +7,7 @@ import {
   View,
 } from 'react-native';
 import type { AgentId, Artifact, ErrorAction, Source } from '@yai/shared';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import type { ChatMessageItem } from '../core/types';
 import { MarkdownText } from './MarkdownText';
 
@@ -35,7 +35,9 @@ export interface MessageItemProps {
 }
 
 function StepIcon({ status }: { status: 'running' | 'done' | 'failed' }) {
-  if (status === 'running') return <ActivityIndicator size="small" color={colors.primary} />;
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  if (status === 'running') return <ActivityIndicator size="small" color={tokens.accent.primary} />;
   return (
     <View style={[styles.stepDot, status === 'failed' && styles.stepDotFailed]}>
       <Text style={styles.stepDotText}>{status === 'done' ? '✓' : '!'}</Text>
@@ -55,6 +57,8 @@ export function MessageItem({
   onOpenArtifact,
   onExportArtifact,
 }: MessageItemProps) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   if (message.role === 'system') {
     return (
       <View style={styles.systemRow}>
@@ -104,7 +108,7 @@ export function MessageItem({
         <View style={styles.assistantBubble}>
           {thinking ? (
             <View style={styles.thinkingRow}>
-              <ActivityIndicator size="small" color={colors.primary} />
+              <ActivityIndicator size="small" color={tokens.accent.primary} />
               <Text style={styles.thinkingText}>正在思考…</Text>
             </View>
           ) : null}
@@ -244,6 +248,12 @@ export function MessageItem({
                 {message.modelSource === 'local' ? '本地模型' : '自有模型'}，不扣平台额度
               </Text>
             ) : null}
+            {message.meta?.personaLabel ? (
+              <Text style={styles.metaText}>人设：{message.meta.personaLabel}</Text>
+            ) : null}
+            {message.meta?.memoryCount && message.meta.memoryCount > 0 ? (
+              <Text style={styles.metaText}>参考 {message.meta.memoryCount} 条记忆</Text>
+            ) : null}
           </View>
         </View>
 
@@ -274,147 +284,149 @@ export function MessageItem({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   systemRow: { alignItems: 'center', marginVertical: spacing.xs },
   systemText: {
-    fontSize: 11,
-    color: colors.muted,
-    backgroundColor: colors.surfaceMuted,
+    fontSize: fs(11),
+    color: t.text.tertiary,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 4,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
   },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.md },
   userColumn: { alignItems: 'flex-end', gap: 4, maxWidth: '86%' },
   userBubble: {
     maxWidth: '100%',
-    backgroundColor: colors.primary,
+    backgroundColor: t.accent.primary,
     borderRadius: radius.lg,
     borderBottomRightRadius: 4,
     paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 4,
   },
-  userText: { color: colors.white, fontSize: 14, lineHeight: 21 },
-  userAttachment: { color: '#d2ebe2', fontSize: 11 },
+  userText: { color: t.accent.onAccent, fontSize: fs(14), lineHeight: fs(21) },
+  userAttachment: { color: t.accent.onAccent, fontSize: fs(11) },
   assistantRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md },
   avatar: {
     width: 28,
     height: 28,
     borderRadius: 10,
-    backgroundColor: colors.primarySoft,
+    backgroundColor: t.accent.soft,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
   },
-  avatarText: { color: colors.primary, fontWeight: '700', fontSize: 13 },
+  avatarText: { color: t.accent.primary, fontWeight: '700', fontSize: fs(13) },
   assistantBody: { flex: 1, gap: 6 },
   assistantBubble: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderTopLeftRadius: 4,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: 12,
     gap: 10,
   },
   thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  thinkingText: { fontSize: 13, color: colors.muted },
-  cursor: { fontSize: 14, color: colors.primary, marginTop: -6 },
-  emptyAssistant: { fontSize: 12, color: colors.muted },
+  thinkingText: { fontSize: fs(13), color: t.text.tertiary },
+  cursor: { fontSize: fs(14), color: t.accent.primary, marginTop: -6 },
+  emptyAssistant: { fontSize: fs(12), color: t.text.tertiary },
   taskCard: {
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.md,
     padding: 10,
     gap: 8,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
   },
   taskHeader: { flexDirection: 'row', justifyContent: 'space-between' },
-  taskTitle: { fontSize: 12, fontWeight: '700', color: colors.ink },
-  taskCount: { fontSize: 11, color: colors.muted },
+  taskTitle: { fontSize: fs(12), fontWeight: '700', color: t.text.primary },
+  taskCount: { fontSize: fs(11), color: t.text.tertiary },
   taskStep: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   stepDot: {
     width: 16,
     height: 16,
     borderRadius: 8,
-    backgroundColor: colors.primary,
+    backgroundColor: t.accent.primary,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 1,
   },
-  stepDotFailed: { backgroundColor: colors.danger },
-  stepDotText: { color: colors.white, fontSize: 10, fontWeight: '700' },
-  taskStepTitle: { fontSize: 12, color: colors.ink, lineHeight: 17 },
-  taskStepDetail: { fontSize: 11, color: colors.muted, lineHeight: 16 },
+  stepDotFailed: { backgroundColor: t.status.danger },
+  stepDotText: { color: t.accent.onAccent, fontSize: fs(10), fontWeight: '700' },
+  taskStepTitle: { fontSize: fs(12), color: t.text.primary, lineHeight: fs(17) },
+  taskStepDetail: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16) },
   sources: { gap: 6 },
-  sourcesTitle: { fontSize: 12, fontWeight: '700', color: colors.muted },
+  sourcesTitle: { fontSize: fs(12), fontWeight: '700', color: t.text.tertiary },
   sourceItem: {
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.sm,
     padding: 9,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     gap: 3,
   },
   sourceHead: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
-  sourceTitle: { fontSize: 12, fontWeight: '600', color: colors.ink, flex: 1 },
-  sourceLocator: { fontSize: 11, color: colors.primary, fontWeight: '700' },
-  sourceMeta: { fontSize: 11, color: colors.muted },
-  sourceQuote: { fontSize: 11, color: colors.ink, lineHeight: 16, fontStyle: 'italic' },
-  sourceAction: { fontSize: 11, color: colors.primary, fontWeight: '600' },
+  sourceTitle: { fontSize: fs(12), fontWeight: '600', color: t.text.primary, flex: 1 },
+  sourceLocator: { fontSize: fs(11), color: t.accent.primary, fontWeight: '700' },
+  sourceMeta: { fontSize: fs(11), color: t.text.tertiary },
+  sourceQuote: { fontSize: fs(11), color: t.text.primary, lineHeight: fs(16), fontStyle: 'italic' },
+  sourceAction: { fontSize: fs(11), color: t.accent.primary, fontWeight: '600' },
   artifactCard: {
-    backgroundColor: colors.primarySoft,
+    backgroundColor: t.accent.soft,
     borderRadius: radius.md,
     padding: 10,
     gap: 8,
   },
   artifactInfo: { gap: 2 },
-  artifactTitle: { fontSize: 13, fontWeight: '700', color: colors.primaryDark },
-  artifactMeta: { fontSize: 11, color: colors.muted },
+  artifactTitle: { fontSize: fs(13), fontWeight: '700', color: t.accent.strong },
+  artifactMeta: { fontSize: fs(11), color: t.text.tertiary },
   artifactActions: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
   artifactButton: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: colors.primary,
+    borderColor: t.accent.primary,
   },
-  artifactButtonText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
+  artifactButtonText: { fontSize: fs(11), color: t.accent.primary, fontWeight: '600' },
   errorCard: {
-    backgroundColor: colors.dangerSoft,
+    backgroundColor: t.status.dangerSoft,
     borderRadius: radius.md,
     padding: 10,
     gap: 6,
   },
-  errorTitle: { fontSize: 12, fontWeight: '700', color: colors.danger },
-  errorMessage: { fontSize: 12, color: colors.ink, lineHeight: 18 },
+  errorTitle: { fontSize: fs(12), fontWeight: '700', color: t.status.danger },
+  errorMessage: { fontSize: fs(12), color: t.text.primary, lineHeight: fs(18) },
   errorActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
   errorAction: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderWidth: 1,
-    borderColor: colors.danger,
+    borderColor: t.status.danger,
   },
-  errorActionText: { fontSize: 11, color: colors.danger, fontWeight: '600' },
+  errorActionText: { fontSize: fs(11), color: t.status.danger, fontWeight: '600' },
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  metaText: { fontSize: 11, color: colors.muted },
-  metaWarn: { fontSize: 11, color: colors.amber, fontWeight: '600' },
+  metaText: { fontSize: fs(11), color: t.text.tertiary },
+  metaWarn: { fontSize: fs(11), color: t.status.warning, fontWeight: '600' },
   actionsRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
   actionButton: {
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: radius.pill,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
   },
-  actionText: { fontSize: 11, color: colors.muted },
-});
+  actionText: { fontSize: fs(11), color: t.text.tertiary },
+  });
+}

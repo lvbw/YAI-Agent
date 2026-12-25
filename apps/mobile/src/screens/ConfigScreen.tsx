@@ -21,10 +21,12 @@ import {
 import type { AppController } from '../hooks/useAppController';
 import { loadModelKey } from '../security/keyStore';
 import { testConnectionOnDevice } from '../providers/directClient';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Button, Chip, Screen } from '../components/ui';
 
 export function ConfigScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const existing = controller.configTarget?.modelId
     ? controller.state.customModels.find((model) => model.id === controller.configTarget?.modelId)
     : undefined;
@@ -144,7 +146,7 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
           </View>
 
           <Text style={styles.lead}>
-            用你的 Key 连接云端模型，或接入本地 Ollama。请求由设备端直连服务商 / 本机，不经过 YAI 服务端、不扣平台额度；密钥只保存在本机。
+            用你的 Key 连接云端模型，或接入本地 Ollama。请求由设备端直连服务商 / 本机，不经过 YAI 服务端、不扣平台额度；密钥只保存在本机。若已设置人设，人设文本会随请求发给你配置的服务商（不包含 Key）。
           </Text>
 
           <Text style={styles.label}>服务商（5 个入口）</Text>
@@ -160,7 +162,7 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
             value={name}
             onChangeText={(value) => editField(setName, value)}
             placeholder="例如：我的 DeepSeek"
-            placeholderTextColor="#9a9a94"
+            placeholderTextColor={tokens.text.disabled}
             autoCapitalize="none"
           />
           {fieldError('name') ? <Text style={styles.error}>{fieldError('name')}</Text> : null}
@@ -171,7 +173,7 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
             value={baseUrl}
             onChangeText={(value) => editField(setBaseUrl, value)}
             placeholder="https://api.example.com/v1"
-            placeholderTextColor="#9a9a94"
+            placeholderTextColor={tokens.text.disabled}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
@@ -187,7 +189,7 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
               value={apiKey}
               onChangeText={(value) => editField(setApiKey, value)}
               placeholder={existing ? '已保存，留空保持不变（不显示明文）' : preset.keyHint}
-              placeholderTextColor="#9a9a94"
+              placeholderTextColor={tokens.text.disabled}
               autoCapitalize="none"
               autoCorrect={false}
               secureTextEntry={!showKey}
@@ -207,7 +209,7 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
             value={model}
             onChangeText={(value) => editField(setModel, value)}
             placeholder="例如：deepseek-chat"
-            placeholderTextColor="#9a9a94"
+            placeholderTextColor={tokens.text.disabled}
             autoCapitalize="none"
             autoCorrect={false}
           />
@@ -230,7 +232,7 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
 
           {testing ? (
             <View style={[styles.statusBox, styles.statusTesting]}>
-              <ActivityIndicator size="small" color={colors.primary} />
+              <ActivityIndicator size="small" color={tokens.accent.primary} />
               <View style={styles.flex}>
                 <Text style={styles.statusTitle}>正在测试连接…</Text>
                 <Text style={styles.statusSub}>校验 Base URL、Key 与模型名称（超时 10 秒）</Text>
@@ -268,62 +270,63 @@ export function ConfigScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
+  root: { flex: 1, backgroundColor: t.bg.canvas },
   flex: { flex: 1 },
   scroll: { paddingTop: 58, paddingHorizontal: spacing.lg, paddingBottom: 40, gap: spacing.sm },
   topRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.xs },
   backButton: { paddingVertical: 6, paddingRight: 8 },
-  backText: { fontSize: 14, color: colors.primary, fontWeight: '600' },
-  eyebrow: { fontSize: 10, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 22, fontWeight: '700', color: colors.ink },
+  backText: { fontSize: fs(14), color: t.accent.primary, fontWeight: '600' },
+  eyebrow: { fontSize: fs(10), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(22), fontWeight: '700', color: t.text.primary },
   stepPill: {
-    fontSize: 11,
-    color: colors.primary,
+    fontSize: fs(11),
+    color: t.accent.primary,
     fontWeight: '700',
-    backgroundColor: colors.primarySoft,
+    backgroundColor: t.accent.soft,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 4,
     overflow: 'hidden',
   },
-  lead: { fontSize: 13, color: colors.muted, lineHeight: 20, marginBottom: spacing.xs },
-  label: { fontSize: 13, fontWeight: '600', color: colors.ink, marginTop: 6 },
+  lead: { fontSize: fs(13), color: t.text.tertiary, lineHeight: fs(20), marginBottom: spacing.xs },
+  label: { fontSize: fs(13), fontWeight: '600', color: t.text.primary, marginTop: 6 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   input: {
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
-    color: colors.ink,
-    backgroundColor: colors.surface,
+    fontSize: fs(14),
+    color: t.text.primary,
+    backgroundColor: t.bg.surface,
   },
-  inputError: { borderColor: colors.danger },
+  inputError: { borderColor: t.status.danger },
   keyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   keyInput: { flex: 1 },
   keyToggle: {
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     borderRadius: radius.md,
     paddingHorizontal: 10,
     paddingVertical: 10,
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
   },
-  keyToggleText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
-  error: { fontSize: 12, color: colors.danger, lineHeight: 17 },
-  okText: { color: colors.primary },
-  hint: { fontSize: 11, color: colors.muted, lineHeight: 16 },
+  keyToggleText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
+  error: { fontSize: fs(12), color: t.status.danger, lineHeight: fs(17) },
+  okText: { color: t.accent.primary },
+  hint: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16) },
   hintBox: {
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: t.bg.subtle,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     padding: spacing.md,
     marginTop: 6,
   },
-  hintText: { fontSize: 11, color: colors.muted, lineHeight: 17 },
+  hintText: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(17) },
   testButton: { marginTop: spacing.sm },
   statusBox: {
     borderRadius: radius.md,
@@ -336,13 +339,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
+    backgroundColor: t.bg.surface,
+    borderColor: t.border.default,
   },
-  statusSuccess: { backgroundColor: colors.primarySoft, borderColor: '#cfe4db' },
-  statusError: { backgroundColor: colors.dangerSoft, borderColor: '#f3cfca' },
-  statusTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },
-  statusSub: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  statusSuccess: { backgroundColor: t.accent.soft, borderColor: t.status.success },
+  statusError: { backgroundColor: t.status.dangerSoft, borderColor: t.status.danger },
+  statusTitle: { fontSize: fs(13), fontWeight: '700', color: t.text.primary },
+  statusSub: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
   saveButton: { marginTop: spacing.sm },
-  footnote: { fontSize: 11, color: colors.muted, lineHeight: 17 },
-});
+  footnote: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(17) },
+  });
+}

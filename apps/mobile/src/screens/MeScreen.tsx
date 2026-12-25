@@ -6,10 +6,12 @@ import { entitlementExpiryText } from '../core/iap';
 import { dataDestinationShort, dataDestinationText, resolveModel } from '../core/models';
 import { historySyncStatusText } from '../core/sync';
 import { quotaPercent, quotaPlanName, quotaSummaryLabel } from '../core/quota';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Button, Card, ProgressBar, Screen, SectionLabel } from '../components/ui';
 
 export function MeScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const { state, auth, exporting } = controller;
   const quota = state.quota;
   const plan = quota?.plan ?? auth?.user.plan ?? 'free';
@@ -119,7 +121,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
           </View>
           <View style={styles.rowAction}>
             {syncBusy ? (
-              <ActivityIndicator size="small" color={colors.primary} />
+              <ActivityIndicator size="small" color={tokens.accent.primary} />
             ) : (
               <Text style={styles.rowValue}>{auth ? '同步' : '登录'}</Text>
             )}
@@ -160,7 +162,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
           <View style={styles.flex}>
             <Text style={styles.rowTitle}>导出我的数据</Text>
             <Text style={styles.rowSub}>
-              {exporting ? '正在生成导出包…' : '对话、模型元数据与产物（JSON；永不包含明文 Key）'}
+              {exporting ? '正在生成导出包…' : '对话、模型元数据、人设、快捷指令、外观与产物（JSON；永不包含明文 Key）'}
             </Text>
           </View>
           <Text style={styles.rowValue}>{exporting ? '…' : '导出'}</Text>
@@ -169,7 +171,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
         <Pressable style={styles.listRow} onPress={controller.askDeleteAllData}>
           <View style={styles.flex}>
             <Text style={[styles.rowTitle, styles.danger]}>删除全部本地数据</Text>
-            <Text style={styles.rowSub}>清除对话、模型配置、本机密钥与登录令牌（二次确认，不可恢复）</Text>
+            <Text style={styles.rowSub}>清除对话、模型配置、个性化设置、外观、本机密钥与登录令牌（二次确认，不可恢复）</Text>
           </View>
           <Text style={[styles.rowValue, styles.danger]}>删除</Text>
         </Pressable>
@@ -184,7 +186,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
       </Card>
 
       <Card style={styles.aboutCard}>
-        <Text style={styles.aboutTitle}>YAI-Agent MVP v1.0</Text>
+        <Text style={styles.aboutTitle}>YAI-Agent v1.1</Text>
         <Text style={styles.aboutText}>移动优先 · 内置两档模型 + 自带模型直连（BYOK）· 服务端接口：{controller.apiBaseUrl}</Text>
         <Text style={styles.aboutText}>
           已接入验证码登录、游客 1 次内置通用对话、会话 / 消息同步、上传与文档问答、研究产物导出，以及应用内购买（IAP）收据校验、恢复购买与 Pro 额度更新。
@@ -197,46 +199,47 @@ export function MeScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   content: { gap: spacing.sm },
   headRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
   head: { gap: 4, flex: 1 },
   launchButton: {
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
-  launchButtonText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
-  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 26, fontWeight: '700', color: colors.ink },
-  subtitle: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  launchButtonText: { fontSize: fs(11), color: t.accent.primary, fontWeight: '600' },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(26), fontWeight: '700', color: t.text.primary },
+  subtitle: { fontSize: fs(13), color: t.text.tertiary, lineHeight: fs(19) },
   profileRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   avatar: {
     width: 44,
     height: 44,
     borderRadius: 14,
-    backgroundColor: colors.primary,
+    backgroundColor: t.accent.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { color: colors.white, fontSize: 18, fontWeight: '700' },
-  profileTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
-  profileSub: { fontSize: 12, color: colors.muted, marginTop: 2, lineHeight: 17 },
+  avatarText: { color: t.accent.onAccent, fontSize: fs(18), fontWeight: '700' },
+  profileTitle: { fontSize: fs(15), fontWeight: '700', color: t.text.primary },
+  profileSub: { fontSize: fs(12), color: t.text.tertiary, marginTop: 2, lineHeight: fs(17) },
   profileActions: { flexDirection: 'row', gap: spacing.sm },
   planHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  planLabel: { fontSize: 11, color: colors.muted },
-  planName: { fontSize: 18, fontWeight: '700', color: colors.ink },
-  planSub: { fontSize: 12, color: colors.muted, lineHeight: 18 },
-  planHint: { fontSize: 11, color: colors.muted, lineHeight: 16 },
+  planLabel: { fontSize: fs(11), color: t.text.tertiary },
+  planName: { fontSize: fs(18), fontWeight: '700', color: t.text.primary },
+  planSub: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
+  planHint: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16) },
   listCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: t.border.default,
     overflow: 'hidden',
   },
   listRow: {
@@ -246,17 +249,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
   },
-  divider: { height: 1, backgroundColor: colors.border },
-  rowTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
-  rowSub: { fontSize: 11, color: colors.muted, marginTop: 2, lineHeight: 16 },
-  rowValue: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  divider: { height: 1, backgroundColor: t.border.default },
+  rowTitle: { fontSize: fs(14), fontWeight: '600', color: t.text.primary },
+  rowSub: { fontSize: fs(11), color: t.text.tertiary, marginTop: 2, lineHeight: fs(16) },
+  rowValue: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
   rowAction: { minWidth: 36, alignItems: 'flex-end' },
-  errorText: { color: colors.danger },
-  danger: { color: colors.danger },
+  errorText: { color: t.status.danger },
+  danger: { color: t.status.danger },
   privacyCard: { marginTop: spacing.sm },
-  privacyTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },
-  privacyText: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  privacyTitle: { fontSize: fs(13), fontWeight: '700', color: t.text.primary },
+  privacyText: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
   aboutCard: { marginTop: spacing.xs },
-  aboutTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },
-  aboutText: { fontSize: 11, color: colors.muted, lineHeight: 17 },
-});
+  aboutTitle: { fontSize: fs(13), fontWeight: '700', color: t.text.primary },
+  aboutText: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(17) },
+  });
+}

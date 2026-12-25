@@ -90,7 +90,12 @@ import { iapClient } from '../services/iapService';
 import { pickedDocumentSize, pickDocumentAsset, readPickedDocumentBytes } from '../services/attachmentService';
 import { copyText, shareBytesExport, shareTextExport } from '../services/shareService';
 import { clearAppState, loadAppState, saveAppState } from '../storage/localStore';
-import { streamChatOnDevice } from '../providers/directClient';
+import {
+  prepareByokPrompt,
+  promptMetaFromAssembled,
+  streamChatOnDevice,
+} from '../providers/directClient';
+import { useTheme } from '../theme';
 
 export type ScreenName = 'launch' | 'chat' | 'agents' | 'models' | 'me';
 export type AccountPage = 'ledger' | 'shares' | null;
@@ -249,6 +254,7 @@ function chatErrorFromByok(error: unknown): ChatError {
 }
 
 export function useAppController(): AppController {
+  const { appearance, resetAppearance } = useTheme();
   const [hydrated, setHydrated] = useState(false);
   const [state, setState] = useState<AppState>(() => resetLocalState());
   const stateRef = useRef(state);
@@ -1312,10 +1318,17 @@ export function useAppController(): AppController {
       return;
     }
 
+    // 直连前用共享 PromptAssembler 组装 system（安全 → 通用契约 → 人设 → 风格）；
+    // 人设文本会随请求发给用户自有服务商，不经过 YAI 服务端，也不复制 Key。
+    const promptInput = { agentId: session.agentId, persona: stateRef.current.persona };
+    const assembled = prepareByokPrompt(promptInput);
+    const promptMeta = promptMetaFromAssembled(assembled);
+
     const began = beginAssistantMessage(stateRef.current, session.id, {
       modelRef: { source: meta.source, id: meta.id },
       modelName: meta.name,
       modelSource: meta.source,
+      meta: promptMeta,
     });
     updateState(() => began.state);
 
@@ -1356,6 +1369,7 @@ export function useAppController(): AppController {
         history,
         {
           signal: controller.signal,
+          prompt: promptInput,
           onDelta: (chunk) => {
             updateState((current) => appendMessageDelta(current, session.id, began.messageId, chunk));
           },
@@ -1629,7 +1643,12 @@ export function useAppController(): AppController {
     if (exporting) return;
     setExporting(true);
     try {
-      const bundle = buildExportBundle(stateRef.current, authRef.current?.user ?? null);
+      const bundle = buildExportBundle(
+        stateRef.current,
+        authRef.current?.user ?? null,
+        new Date().toISOString(),
+        appearance,
+      );
       const json = serializeExportBundle(bundle);
       const result = await shareTextExport(`yai-agent-export-${dateStamp()}.json`, json, 'application/json');
       showToast(result.mode === 'shared' ? '已生成导出包（不含明文 Key）' : '导出包已复制到剪贴板（不含明文 Key）');
@@ -1661,6 +1680,7 @@ export function useAppController(): AppController {
           await client.logout().catch(() => undefined);
         }
         await clearAppState().catch(() => undefined);
+        resetAppearance();
         authRef.current = null;
         setAuth(null);
         updateGuestSession(null);

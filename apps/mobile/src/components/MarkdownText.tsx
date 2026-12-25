@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, radius } from '../theme';
+import { radius, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 
 interface Segment {
   type: 'text' | 'code';
@@ -25,6 +25,8 @@ function parseSegments(input: string): Segment[] {
 }
 
 export function MarkdownText({ text, style }: { text: string; style?: object }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const segments = parseSegments(text);
   if (segments.length === 1 && segments[0]!.type === 'text') {
     return (
@@ -53,15 +55,17 @@ export function MarkdownText({ text, style }: { text: string; style?: object }) 
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   root: { gap: 8 },
-  text: { fontSize: 14, color: colors.ink, lineHeight: 21 },
+  text: { fontSize: fs(14), color: t.text.primary, lineHeight: fs(21) },
   codeBlock: {
-    backgroundColor: '#17231f',
+    backgroundColor: t.code.background,
     borderRadius: radius.sm,
     padding: 10,
     gap: 4,
   },
-  codeLang: { fontSize: 10, color: '#8fb7aa', textTransform: 'uppercase' },
-  codeText: { fontSize: 12, color: '#e7f1ed', lineHeight: 18, fontFamily: 'monospace' },
-});
+  codeLang: { fontSize: fs(10), color: t.code.lang, textTransform: 'uppercase' },
+  codeText: { fontSize: fs(12), color: t.code.text, lineHeight: fs(18), fontFamily: 'monospace' },
+  });
+}

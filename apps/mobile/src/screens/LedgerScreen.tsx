@@ -5,12 +5,14 @@ import type { AppController } from '../hooks/useAppController';
 import { formatDateTime } from '../core/format';
 import { ledgerDeltaText, ledgerMetaSummary, ledgerReasonLabel, ledgerReasonTone } from '../core/ledger';
 import { quotaSummaryLabel } from '../core/quota';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Button, Card, EmptyHint, ErrorText, Screen } from '../components/ui';
 
 const LEDGER_PAGE_SIZE = 50;
 
 export function LedgerScreen({ controller }: { controller: AppController }) {
+  const { tokens } = useTheme();
+  const styles = useThemedStyles(createStyles);
   const [entries, setEntries] = useState<QuotaLedgerEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -86,7 +88,7 @@ export function LedgerScreen({ controller }: { controller: AppController }) {
           accessibilityLabel="刷新额度流水"
         >
           {refreshing ? (
-            <ActivityIndicator size="small" color={colors.primary} />
+            <ActivityIndicator size="small" color={tokens.accent.primary} />
           ) : (
             <Text style={styles.refreshText}>刷新</Text>
           )}
@@ -109,7 +111,7 @@ export function LedgerScreen({ controller }: { controller: AppController }) {
 
       {firstLoading ? (
         <Card style={styles.stateCard}>
-          <ActivityIndicator size="small" color={colors.primary} />
+          <ActivityIndicator size="small" color={tokens.accent.primary} />
           <Text style={styles.stateText}>正在加载额度流水…</Text>
         </Card>
       ) : null}
@@ -194,53 +196,55 @@ export function LedgerScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(t: ThemeTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   content: { gap: spacing.sm },
   headRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   backButton: {
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
-  backText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  backText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
   head: { flex: 1, gap: 2 },
-  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
-  title: { fontSize: 24, fontWeight: '700', color: colors.ink },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.2, color: t.accent.primary, fontWeight: '700' },
+  title: { fontSize: fs(24), fontWeight: '700', color: t.text.primary },
   refreshButton: {
     minWidth: 56,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
     borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 7,
   },
-  refreshText: { fontSize: 12, color: colors.primary, fontWeight: '600' },
-  subtitle: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  refreshText: { fontSize: fs(12), color: t.accent.primary, fontWeight: '600' },
+  subtitle: { fontSize: fs(12), color: t.text.tertiary, lineHeight: fs(18) },
   quotaCard: { gap: 2 },
-  quotaLabel: { fontSize: 11, color: colors.muted },
-  quotaValue: { fontSize: 16, fontWeight: '700', color: colors.ink },
-  quotaSub: { fontSize: 11, color: colors.muted },
+  quotaLabel: { fontSize: fs(11), color: t.text.tertiary },
+  quotaValue: { fontSize: fs(16), fontWeight: '700', color: t.text.primary },
+  quotaSub: { fontSize: fs(11), color: t.text.tertiary },
   stateCard: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
-  stateTitle: { fontSize: 14, fontWeight: '700', color: colors.ink },
-  stateText: { fontSize: 12, color: colors.muted },
+  stateTitle: { fontSize: fs(14), fontWeight: '700', color: t.text.primary },
+  stateText: { fontSize: fs(12), color: t.text.tertiary },
   inlineError: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   list: { gap: spacing.sm },
   entryCard: { gap: 4, paddingVertical: spacing.md },
   entryHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  delta: { fontSize: 14, fontWeight: '700' },
-  deltaUsed: { color: colors.primaryDark },
-  deltaZero: { color: colors.muted },
-  entryDetail: { fontSize: 12, color: colors.ink, lineHeight: 18 },
+  delta: { fontSize: fs(14), fontWeight: '700' },
+  deltaUsed: { color: t.accent.strong },
+  deltaZero: { color: t.text.tertiary },
+  entryDetail: { fontSize: fs(12), color: t.text.primary, lineHeight: fs(18) },
   entryFoot: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm },
-  entryTime: { fontSize: 11, color: colors.muted },
-  entryPeriod: { fontSize: 11, color: colors.muted },
+  entryTime: { fontSize: fs(11), color: t.text.tertiary },
+  entryPeriod: { fontSize: fs(11), color: t.text.tertiary },
   paging: { gap: spacing.sm, marginTop: spacing.xs },
-  footNote: { fontSize: 11, color: colors.muted, lineHeight: 16, marginTop: spacing.xs },
-});
+  footNote: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16), marginTop: spacing.xs },
+  });
+}

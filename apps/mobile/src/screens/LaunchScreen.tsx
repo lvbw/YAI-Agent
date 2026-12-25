@@ -3,10 +3,11 @@ import { getProviderPreset } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
 import { builtinContextText, dataDestinationText, hostFromBaseUrl, resolveModel } from '../core/models';
 import { quotaPercent, quotaPlanName } from '../core/quota';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useBrandCoverStyles, type BrandCoverTokens } from '../theme';
 import { Badge, Button, Screen } from '../components/ui';
 
 export function LaunchScreen({ controller }: { controller: AppController }) {
+  const styles = useBrandCoverStyles(createStyles);
   const { state, auth } = controller;
   const resolved = resolveModel(state, state.currentModel);
   const meta = resolved.meta;
@@ -48,7 +49,7 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
           </View>
           <Text style={styles.wordmarkText}>YAI-Agent</Text>
         </View>
-        <Badge label="MVP · 01" tone="primary" />
+        <Badge label="MVP · 1.1" tone="primary" />
       </View>
 
       <View style={styles.hero}>
@@ -112,7 +113,8 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(cover: BrandCoverTokens, fs: (n: number) => number) {
+  return StyleSheet.create({
   flex: { flex: 1 },
   content: { justifyContent: 'space-between', gap: spacing.lg, paddingBottom: 28 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -121,39 +123,39 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 9,
-    backgroundColor: colors.white,
+    backgroundColor: cover.text,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  markText: { color: colors.primaryDark, fontWeight: '800', fontSize: 15 },
-  wordmarkText: { color: colors.white, fontWeight: '700', fontSize: 16 },
+  markText: { color: cover.onAccent, fontWeight: '800', fontSize: fs(15) },
+  wordmarkText: { color: cover.text, fontWeight: '700', fontSize: fs(16) },
   hero: { gap: 10, marginTop: spacing.lg },
-  eyebrow: { fontSize: 11, letterSpacing: 1.6, color: '#8fc4b6', fontWeight: '700' },
-  title: { fontSize: 34, fontWeight: '700', color: colors.white, lineHeight: 42 },
-  subtitle: { fontSize: 14, color: '#c5ddd5', lineHeight: 21 },
+  eyebrow: { fontSize: fs(11), letterSpacing: 1.6, color: cover.eyebrow, fontWeight: '700' },
+  title: { fontSize: fs(34), fontWeight: '700', color: cover.text, lineHeight: fs(42) },
+  subtitle: { fontSize: fs(14), color: cover.textSecondary, lineHeight: fs(21) },
   modelCard: {
-    backgroundColor: colors.darkSurface,
+    backgroundColor: cover.surface,
     borderRadius: 20,
     padding: spacing.lg,
     borderWidth: 1,
-    borderColor: colors.darkBorder,
+    borderColor: cover.border,
     gap: 10,
   },
   modelCardHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  modelCardLabel: { fontSize: 12, color: '#a9cbc0' },
-  link: { fontSize: 12, color: colors.white, fontWeight: '600' },
+  modelCardLabel: { fontSize: fs(12), color: cover.textMuted },
+  link: { fontSize: fs(12), color: cover.text, fontWeight: '600' },
   modelButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   orb: { width: 34, height: 34, borderRadius: 12 },
-  orbAmber: { backgroundColor: '#f0b45b' },
-  orbGreen: { backgroundColor: '#5fc08b' },
-  orbBlue: { backgroundColor: '#6da8d6' },
-  modelName: { fontSize: 18, fontWeight: '700', color: colors.white },
-  modelMeta: { fontSize: 12, color: '#b7d4cb', marginTop: 2 },
-  chevron: { fontSize: 18, color: '#b7d4cb' },
+  orbAmber: { backgroundColor: cover.orbAmber },
+  orbGreen: { backgroundColor: cover.orbGreen },
+  orbBlue: { backgroundColor: cover.orbBlue },
+  modelName: { fontSize: fs(18), fontWeight: '700', color: cover.text },
+  modelMeta: { fontSize: fs(12), color: cover.textSecondary, marginTop: 2 },
+  chevron: { fontSize: fs(18), color: cover.textSecondary },
   modelFoot: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#7dd3b0' },
-  modelFootText: { fontSize: 12, color: '#b7d4cb' },
-  destination: { fontSize: 11, color: '#8fb7aa', lineHeight: 16 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: cover.accent },
+  modelFootText: { fontSize: fs(12), color: cover.textSecondary },
+  destination: { fontSize: fs(11), color: cover.textMuted, lineHeight: fs(16) },
   actions: { gap: spacing.sm },
   accountRow: {
     flexDirection: 'row',
@@ -161,13 +163,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     borderTopWidth: 1,
     borderBottomWidth: 1,
-    borderColor: colors.darkBorder,
+    borderColor: cover.border,
     paddingVertical: spacing.md,
   },
-  accountText: { fontSize: 13, color: '#d8ebe4', flex: 1 },
-  accountArrow: { fontSize: 18, color: '#8fb7aa' },
+  accountText: { fontSize: fs(13), color: cover.textSecondary, flex: 1 },
+  accountArrow: { fontSize: fs(18), color: cover.textMuted },
   trust: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' },
-  trustItem: { fontSize: 12, color: '#a9cbc0' },
-  trustDot: { fontSize: 12, color: '#5e8a7e' },
-  footer: { fontSize: 11, color: '#8fb7aa', lineHeight: 17, textAlign: 'center' },
-});
+  trustItem: { fontSize: fs(12), color: cover.textMuted },
+  trustDot: { fontSize: fs(12), color: cover.faint },
+  footer: { fontSize: fs(11), color: cover.textMuted, lineHeight: fs(17), textAlign: 'center' },
+  });
+}
