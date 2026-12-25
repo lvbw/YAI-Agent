@@ -17,10 +17,16 @@ import {
   getAgent,
   getProviderPreset,
   type Artifact,
+  type QuickCommand,
   type Source,
 } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
 import { formatRelativeTime } from '../core/format';
+import {
+  QUICK_COMMAND_INSERT_NOTE,
+  filterQuickCommandsForAgent,
+  quickCommandScopeLabel,
+} from '../core/personalization';
 import { entitlementExpiryText } from '../core/iap';
 import { historySyncStatusText } from '../core/sync';
 import { getCurrentSession } from '../core/state';
@@ -131,6 +137,67 @@ export function AgentPickerSheet({ controller }: { controller: AppController }) 
         }}
         style={styles.mt}
       />
+    </Sheet>
+  );
+}
+
+export function QuickCommandSheet({
+  controller,
+  onPick,
+}: {
+  controller: AppController;
+  onPick: (command: QuickCommand) => void;
+}) {
+  const styles = useThemedStyles(createStyles);
+  const visible = controller.sheet?.type === 'quickCommands';
+  const agentId = controller.state.currentAgent;
+  const agent = getAgent(agentId);
+  const items = filterQuickCommandsForAgent(controller.state.quickCommands, agentId);
+  return (
+    <Sheet visible={visible} title={`快捷指令 · ${agent.name}`} onClose={controller.closeSheet}>
+      <Text style={styles.optionSub}>
+        只显示当前智能体可用 + 全部（共 {items.length} 条）。{QUICK_COMMAND_INSERT_NOTE}
+      </Text>
+      {items.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <EmptyHint text="当前智能体没有可用模板。可以到「管理快捷指令」新建，或把模板适用范围设为「全部」。" />
+        </View>
+      ) : (
+        items.map((item) => (
+          <Pressable
+            key={item.id}
+            style={styles.option}
+            onPress={() => onPick(item)}
+            accessibilityRole="button"
+            accessibilityLabel={`插入快捷指令 ${item.title}`}
+          >
+            <View style={styles.flex}>
+              <View style={styles.quickTitleRow}>
+                <Text style={styles.optionTitle}>{item.title}</Text>
+                <Badge label={quickCommandScopeLabel(item.scope)} tone="blue" />
+              </View>
+              <Text style={styles.optionSub} numberOfLines={3}>
+                {item.content}
+              </Text>
+            </View>
+            <Text style={styles.check}>插入</Text>
+          </Pressable>
+        ))
+      )}
+      <Button
+        title="管理快捷指令"
+        variant="secondary"
+        onPress={() => {
+          controller.closeSheet();
+          controller.openPersonalization('quickCommands');
+        }}
+        style={styles.mt}
+      />
+      <View style={styles.noteBox}>
+        <Text style={styles.noteText}>
+          点击模板只插入输入框，不自动发送；空输入直接填入，非空追加到光标或末尾，不覆盖已有内容。未登录时仅使用本机模板，登录后同步账号模板。
+        </Text>
+      </View>
     </Sheet>
   );
 }
@@ -643,6 +710,8 @@ function createStyles(t: ThemeTokens, fs: (n: number) => number) {
   flex: { flex: 1 },
   mt: { marginTop: spacing.sm },
   sheetSection: { fontSize: fs(12), fontWeight: '700', color: t.text.tertiary, marginTop: spacing.sm, marginBottom: spacing.xs },
+  quickTitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap', marginBottom: 2 },
+  emptyBox: { paddingVertical: spacing.md },
   option: {
     flexDirection: 'row',
     alignItems: 'center',

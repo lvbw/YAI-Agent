@@ -9,14 +9,16 @@ import {
   View,
   type ScrollViewInstance,
 } from 'react-native';
-import { getAgent, getBuiltinModel, type AgentId } from '@yai/shared';
+import { getAgent, getBuiltinModel, type AgentId, type QuickCommand } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
 import { formatBytes } from '../core/format';
 import { dataDestinationText, resolveModel } from '../core/models';
+import { insertQuickCommandText, personaSummary } from '../core/personalization';
 import { quotaPercent } from '../core/quota';
 import { getCurrentSession } from '../core/state';
 import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { MessageItem } from '../components/MessageItem';
+import { QuickCommandSheet } from '../components/sheets';
 import { Screen } from '../components/ui';
 
 const PROMPTS: Record<AgentId, string[]> = {
@@ -56,6 +58,7 @@ export function ChatScreen({ controller }: { controller: AppController }) {
   const styles = useThemedStyles(createStyles);
   const { state, streaming, uploading } = controller;
   const [input, setInput] = useState('');
+  const selectionRef = useRef<{ start: number; end: number } | null>(null);
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const agentId = state.currentAgent;
   const agent = getAgent(agentId);
@@ -81,7 +84,17 @@ export function ChatScreen({ controller }: { controller: AppController }) {
     const text = input.trim();
     if (!text) return;
     setInput('');
+    selectionRef.current = null;
     controller.send(text);
+  }
+
+  /** 快捷指令只插入输入框（空输入填入 / 非空追加到光标或末尾），不自动发送。 */
+  function applyQuickCommand(command: QuickCommand) {
+    const result = insertQuickCommandText(input, command.content, selectionRef.current);
+    setInput(result.text);
+    selectionRef.current = { start: result.cursor, end: result.cursor };
+    controller.closeSheet();
+    controller.showToast('已插入快捷指令，可继续修改后发送（未自动发送）');
   }
 
   const showFiles = agentId !== 'research';
@@ -130,6 +143,27 @@ export function ChatScreen({ controller }: { controller: AppController }) {
             {agentId === 'research' ? '研究' : '文档'}任务由内置模型执行：发送前会确认切换到内置模型，不会自动回退或扣费。
           </Text>
         ) : null}
+      </View>
+
+      <View style={styles.personaLinks}>
+        <Pressable
+          style={styles.personaLink}
+          onPress={() => controller.openPersonalization('persona')}
+          accessibilityRole="button"
+          accessibilityLabel="打开人设设置"
+        >
+          <Text style={styles.personaLinkText} numberOfLines={1}>
+            人设：{personaSummary(state.persona)} ›
+          </Text>
+        </Pressable>
+        <Pressable
+          style={styles.personaLink}
+          onPress={() => controller.openP1Feature('memory')}
+          accessibilityRole="button"
+          accessibilityLabel="记忆逐步开放"
+        >
+          <Text style={styles.personaLinkText}>记忆：逐步开放 ›</Text>
+        </Pressable>
       </View>
 
       <View style={styles.sessionLine}>
@@ -295,9 +329,19 @@ export function ChatScreen({ controller }: { controller: AppController }) {
             multiline
             maxLength={8000}
             editable={!streaming}
+            onSelectionChange={(event) => {
+              selectionRef.current = event.nativeEvent.selection;
+            }}
           />
           <View style={styles.composerRow}>
             <View style={styles.composerLeft}>
+              <Pressable
+                style={styles.toolButton}
+                onPress={() => controller.openSheet({ type: 'quickCommands' })}
+                accessibilityLabel="快捷指令"
+              >
+                <Text style={styles.toolButtonText}>快捷指令</Text>
+              </Pressable>
               {showFiles ? (
                 <Pressable
                   style={styles.toolButton}
@@ -347,6 +391,8 @@ export function ChatScreen({ controller }: { controller: AppController }) {
           </View>
         </View>
       </View>
+
+      <QuickCommandSheet controller={controller} onPick={applyQuickCommand} />
     </Screen>
   );
 }
@@ -393,6 +439,23 @@ function createStyles(t: ThemeTokens, fs: (n: number) => number) {
   },
   contextText: { fontSize: fs(11), color: t.accent.strong, lineHeight: fs(16) },
   contextWarn: { fontSize: fs(11), color: t.status.warning, lineHeight: fs(16) },
+  personaLinks: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingTop: 6,
+  },
+  personaLink: {
+    borderWidth: 1,
+    borderColor: t.border.default,
+    backgroundColor: t.bg.surface,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    maxWidth: '100%',
+  },
+  personaLinkText: { fontSize: fs(11), color: t.text.secondary, fontWeight: '600' },
   sessionLine: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -499,14 +562,16 @@ function createStyles(t: ThemeTokens, fs: (n: number) => number) {
     paddingHorizontal: 2,
     paddingTop: 2,
   },
-  composerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  composerLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
+  composerRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  composerLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexWrap: 'wrap', minWidth: 0 },
   toolButton: {
     borderWidth: 1,
     borderColor: t.border.default,
     borderRadius: radius.pill,
     paddingHorizontal: 9,
     paddingVertical: 5,
+    minHeight: 32,
+    justifyContent: 'center',
     backgroundColor: t.bg.subtle,
   },
   toolButtonActive: { backgroundColor: t.accent.soft, borderColor: t.accent.primary },

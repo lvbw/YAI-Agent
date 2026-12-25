@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetch as expoFetch } from 'expo/fetch';
 import {
   ByokError,
+  DEFAULT_FEATURE_FLAGS,
   ERROR_CODES,
   MAX_UPLOAD_BYTES,
+  PERSONALIZATION_LIMITS,
+  QUICK_COMMAND_LIMIT,
   getAgent,
   getBuiltinModel,
   getProviderPreset,
   normalizeBaseUrl,
+  validatePersonaInput,
   type AgentId,
   type Artifact,
   type AuthCodeRequest,
@@ -17,15 +21,21 @@ import {
   type BuiltinChatRequest,
   type BuiltinModelId,
   type ChatStreamEvent,
+  type ConfigResponse,
   type CustomModelMeta,
   type DocumentDetailResponse,
   type DocumentSummary,
   type ErrorAction,
+  type FeatureFlags,
   type FetchLike,
   type GuestSessionResponse,
   type ListQuotaLedgerQuery,
   type ModelRef,
+  type PersonaInput,
   type ProviderId,
+  type QuickCommand,
+  type QuickCommandCreateRequest,
+  type QuickCommandUpdateRequest,
   type QuotaLedgerResponse,
   type QuotaSummary,
   type SessionSummary,
@@ -47,6 +57,19 @@ import {
 } from '../core/sync';
 import { buildByokHistory } from '../core/history';
 import { createId } from '../core/ids';
+import {
+  isDefaultQuickCommands,
+  isConflictError,
+  localQuickCommandsToUpload,
+  mergePersonaAfterLogin,
+  personaConflictSummary,
+  personaFromConflict,
+  personaInputFromPersona,
+  quickCommandConflictSummary,
+  quickCommandFromConflict,
+  sortQuickCommands,
+  type P1FeatureKey,
+} from '../core/personalization';
 import { agentDefaultBuiltinId, resolveModel, sameModelRef } from '../core/models';
 import {
   builtinEstimate,
@@ -65,6 +88,7 @@ import {
   buildChatHistory,
   clearServerSessionBindings,
   clearSessionMessages as clearSessionMessagesState,
+  createLocalQuickCommand,
   createSession as createSessionState,
   deleteCustomModel as deleteCustomModelState,
   failAssistantMessage,
@@ -73,13 +97,17 @@ import {
   getSession,
   prepareRegenerate,
   removeDocument as removeDocumentState,
+  removeLocalQuickCommand,
   resetLocalState,
+  resetPersonalizationState,
+  saveLocalPersona,
   selectAgent as selectAgentState,
   selectModel as selectModelState,
   setQuota,
   setSessionServerSessionId,
   setWebSearchEnabled,
   switchSession as switchSessionState,
+  updateLocalQuickCommand,
 } from '../core/state';
 import type { AppState, ChatError, ChatMessageItem } from '../core/types';
 import { newServerSessionId } from '../core/ids';
@@ -99,6 +127,18 @@ import { useTheme } from '../theme';
 
 export type ScreenName = 'launch' | 'chat' | 'agents' | 'models' | 'me';
 export type AccountPage = 'ledger' | 'shares' | null;
+export type PersonalizationPage = 'hub' | 'persona' | 'quickCommands' | 'p1' | null;
+
+export interface PersonalizationSyncState {
+  status: 'idle' | 'loading' | 'success' | 'error';
+  lastSyncedAt: string | null;
+  error: string | null;
+}
+
+export interface PersonalizationMutationResult {
+  ok: boolean;
+  conflict?: boolean;
+}
 
 export type ShareSheetTarget = { kind: 'session' } | { kind: 'message'; messageId: string };
 
@@ -108,6 +148,7 @@ export type SheetState =
   | { type: 'upgrade' }
   | { type: 'quota'; details?: QuotaErrorDetails }
   | { type: 'sessions' }
+  | { type: 'quickCommands' }
   | { type: 'share'; target: ShareSheetTarget }
   | null;
 
@@ -147,6 +188,13 @@ export interface AppController {
   iapMode: 'mock' | 'live';
   screen: ScreenName;
   accountPage: AccountPage;
+  personalizationPage: PersonalizationPage;
+  p1Feature: P1FeatureKey | null;
+  personalizationSync: PersonalizationSyncState;
+  personalizationRevision: number;
+  config: ConfigResponse | null;
+  featureFlags: FeatureFlags;
+  personalizationLimits: ConfigResponse['limits'];
   historySync: HistorySyncState;
   /** 每个云端会话更早消息的游标（serverSessionId -> nextCursor）。 */
   historyCursors: Record<string, string>;
@@ -169,6 +217,19 @@ export interface AppController {
   navigate: (screen: ScreenName) => void;
   openAccountPage: (page: Exclude<AccountPage, null>) => void;
   closeAccountPage: () => void;
+  openPersonalization: (page: 'hub' | 'persona' | 'quickCommands') => void;
+  closePersonalizationPage: () => void;
+  openP1Feature: (feature: P1FeatureKey) => void;
+  refreshConfig: () => void;
+  syncPersonalization: () => void;
+  savePersona: (input: PersonaInput) => Promise<PersonalizationMutationResult>;
+  createQuickCommand: (input: QuickCommandCreateRequest) => Promise<PersonalizationMutationResult>;
+  updateQuickCommand: (
+    id: string,
+    input: QuickCommandUpdateRequest,
+  ) => Promise<PersonalizationMutationResult>;
+  deleteQuickCommand: (id: string) => Promise<boolean>;
+  askDeleteQuickCommand: (id: string, title: string) => void;
   syncHistory: () => void;
   loadOlderMessages: () => void;
   fetchQuotaLedger: (query?: number | ListQuotaLedgerQuery) => Promise<QuotaLedgerResponse>;
@@ -266,6 +327,17 @@ export function useAppController(): AppController {
   const [subscriptionBusy, setSubscriptionBusy] = useState(false);
   const [screen, setScreen] = useState<ScreenName>('launch');
   const [accountPage, setAccountPage] = useState<AccountPage>(null);
+  const [personalizationPage, setPersonalizationPage] = useState<PersonalizationPage>(null);
+  const [personalizationBack, setPersonalizationBack] = useState<'hub' | null>(null);
+  const [p1Feature, setP1Feature] = useState<P1FeatureKey | null>(null);
+  const [personalizationSync, setPersonalizationSync] = useState<PersonalizationSyncState>({
+    status: 'idle',
+    lastSyncedAt: null,
+    error: null,
+  });
+  const personalizationSyncingRef = useRef(false);
+  const [personalizationRevision, setPersonalizationRevision] = useState(0);
+  const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [historySync, setHistorySync] = useState<HistorySyncState>(() => createHistorySyncState());
   const historySyncingRef = useRef(false);
   const [historyCursors, setHistoryCursors] = useState<Record<string, string>>({});
@@ -333,6 +405,12 @@ export function useAppController(): AppController {
           authRef.current = null;
           setAuth(null);
           setAccountPage(null);
+          setPersonalizationPage(null);
+          setPersonalizationBack(null);
+          setP1Feature(null);
+          setPersonalizationSync({ status: 'idle', lastSyncedAt: null, error: null });
+          updateState((current) => resetPersonalizationState(current));
+          setPersonalizationRevision((value) => value + 1);
           setHistorySync(createHistorySyncState());
           historyCursorsRef.current = {};
           setHistoryCursors({});
@@ -341,7 +419,7 @@ export function useAppController(): AppController {
           setLogin({ reason: '登录已过期，请重新登录' });
         },
       }),
-    [authStore],
+    [authStore, updateState],
   );
 
   const applyQuota = useCallback(
@@ -384,6 +462,90 @@ export function useAppController(): AppController {
       if (error instanceof ApiError && error.status === 401) return;
     }
   }, [client, applyQuota]);
+
+  /** 公开配置：feature flags / 上限 / 提示词版本；失败时保留默认值，不阻塞启动与 P0。 */
+  const refreshConfig = useCallback(async () => {
+    try {
+      const next = await client.getConfig();
+      setConfig(next);
+    } catch {
+      // 保留上次配置或默认 flags（P1 默认关闭），不影响 P0 与主流程
+    }
+  }, [client]);
+
+  /**
+   * 账号级个性化同步（人设 + 快捷指令）：
+   * - 账号为空且游客本机有内容 → 采纳本机并回传服务端；
+   * - 账号非空 → 账号权威，覆盖本机缓存；
+   * - 失败保留本机缓存并提示，不阻塞对话；
+   * - 外观仅设备本地，不在此同步。
+   */
+  const syncPersonalization = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (!authRef.current || personalizationSyncingRef.current) return;
+      personalizationSyncingRef.current = true;
+      setPersonalizationSync((current) => ({ ...current, status: 'loading', error: null }));
+      try {
+        const [personaResponse, quickCommandsResponse] = await Promise.all([
+          client.getPersona(),
+          client.listQuickCommands(),
+        ]);
+        let persona = personaResponse.persona;
+        const local = stateRef.current.persona;
+        const merged = mergePersonaAfterLogin(persona, local);
+        if (merged.uploadLocal) {
+          const uploaded = await client.updatePersona({
+            ...personaInputFromPersona(local),
+            baseVersion: persona.version,
+          });
+          persona = uploaded.persona;
+        }
+
+        let items = quickCommandsResponse.items;
+        if (isDefaultQuickCommands(items)) {
+          const uploads = localQuickCommandsToUpload(stateRef.current.quickCommands);
+          const allowed = Math.max(0, QUICK_COMMAND_LIMIT - items.length);
+          const pending = uploads.slice(0, allowed);
+          if (pending.length > 0) {
+            for (const input of pending) {
+              try {
+                await client.createQuickCommand(input);
+              } catch (error) {
+                if (error instanceof ApiError && error.code === ERROR_CODES.LIMIT_EXCEEDED) break;
+                throw error;
+              }
+            }
+            const refreshed = await client.listQuickCommands();
+            items = refreshed.items;
+          }
+        }
+
+        updateState((current) => ({
+          ...current,
+          persona,
+          quickCommands: sortQuickCommands(items).slice(0, QUICK_COMMAND_LIMIT),
+        }));
+        setPersonalizationRevision((value) => value + 1);
+        setPersonalizationSync({
+          status: 'success',
+          lastSyncedAt: new Date().toISOString(),
+          error: null,
+        });
+        if (!options.silent) showToast('已同步账号个性化设置');
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setPersonalizationSync((current) => ({ ...current, status: 'idle', error: null }));
+          return;
+        }
+        const message = error instanceof Error ? error.message : '个性化同步失败，请重试';
+        setPersonalizationSync((current) => ({ ...current, status: 'error', error: message }));
+        if (!options.silent) showToast(message, 'warn');
+      } finally {
+        personalizationSyncingRef.current = false;
+      }
+    },
+    [client, updateState, showToast],
+  );
 
   /** 拉取云端会话与消息并合并进本机历史（跨设备，会话 / 消息支持游标分页）；不删除本地未同步对话。 */
   const syncHistory = useCallback(async () => {
@@ -523,6 +685,7 @@ export function useAppController(): AppController {
   // 启动时恢复本机数据、会话令牌与游客体验会话
   useEffect(() => {
     let cancelled = false;
+    void refreshConfig();
     void (async () => {
       const [savedState, savedAuth, savedGuest] = await Promise.all([
         loadAppState(),
@@ -541,12 +704,13 @@ export function useAppController(): AppController {
         void refreshQuota();
         void refreshSubscription();
         void syncHistory();
+        void syncPersonalization({ silent: true });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshQuota, refreshSubscription, syncHistory]);
+  }, [refreshQuota, refreshSubscription, syncHistory, refreshConfig, syncPersonalization]);
 
   // 本机数据持久化（防抖；只保存白名单归一化后的安全字段）
   useEffect(() => {
@@ -595,6 +759,237 @@ export function useAppController(): AppController {
 
   function closeAccountPage() {
     setAccountPage(null);
+  }
+
+  function openPersonalization(page: 'hub' | 'persona' | 'quickCommands') {
+    setSheet(null);
+    setPersonalizationBack(personalizationPage === 'hub' && page !== 'hub' ? 'hub' : null);
+    setPersonalizationPage(page);
+    void refreshConfig();
+    if (page === 'hub' && authRef.current) void syncPersonalization({ silent: true });
+  }
+
+  function closePersonalizationPage() {
+    if (
+      personalizationPage !== null &&
+      personalizationPage !== 'hub' &&
+      personalizationBack === 'hub'
+    ) {
+      setPersonalizationPage('hub');
+      setPersonalizationBack(null);
+      setP1Feature(null);
+      return;
+    }
+    setPersonalizationPage(null);
+    setPersonalizationBack(null);
+    setP1Feature(null);
+  }
+
+  function openP1Feature(feature: P1FeatureKey) {
+    setSheet(null);
+    setPersonalizationBack(personalizationPage === 'hub' ? 'hub' : null);
+    setP1Feature(feature);
+    setPersonalizationPage('p1');
+    void refreshConfig();
+  }
+
+  async function savePersona(input: PersonaInput): Promise<PersonalizationMutationResult> {
+    const validation = validatePersonaInput(input);
+    if (!validation.ok) {
+      showToast(validation.issues[0]?.message ?? '人设校验失败', 'warn');
+      return { ok: false };
+    }
+    const clean = validation.value;
+    if (!authRef.current) {
+      updateState((current) => saveLocalPersona(current, clean));
+      setPersonalizationRevision((value) => value + 1);
+      showToast('人设已保存（本机），下一轮生效');
+      return { ok: true };
+    }
+    try {
+      const response = await client.updatePersona({
+        ...clean,
+        baseVersion: stateRef.current.persona.version,
+      });
+      updateState((current) => ({ ...current, persona: response.persona }));
+      setPersonalizationRevision((value) => value + 1);
+      setPersonalizationSync({ status: 'success', lastSyncedAt: new Date().toISOString(), error: null });
+      showToast('人设已保存，下一轮生效');
+      return { ok: true };
+    } catch (error) {
+      if (isConflictError(error)) {
+        const current = personaFromConflict(error);
+        if (current) {
+          setConfirm({
+            title: '人设已在其他设备更新',
+            message: `云端最新人设：${personaConflictSummary(current)}\n\n你的修改尚未保存，草稿仍保留。可载入云端最新版本，或保留草稿继续编辑后再保存。`,
+            confirmText: '载入云端版本',
+            cancelText: '保留草稿',
+            onConfirm: () => {
+              updateState((latest) => ({ ...latest, persona: current }));
+              setPersonalizationRevision((value) => value + 1);
+              showToast('已载入云端最新人设');
+            },
+          });
+        } else {
+          showToast('人设已在其他设备更新，请刷新后重试', 'warn');
+        }
+        return { ok: false, conflict: true };
+      }
+      showToast(error instanceof Error ? error.message : '保存人设失败，请重试', 'warn');
+      return { ok: false };
+    }
+  }
+
+  async function createQuickCommand(input: QuickCommandCreateRequest): Promise<PersonalizationMutationResult> {
+    const clean: QuickCommandCreateRequest = {
+      title: input.title.trim(),
+      content: input.content.trim(),
+      scope: input.scope,
+    };
+    if (!clean.title || !clean.content) {
+      showToast('标题和内容不能为空', 'warn');
+      return { ok: false };
+    }
+    if (!authRef.current) {
+      if (stateRef.current.quickCommands.length >= QUICK_COMMAND_LIMIT) {
+        showToast(`快捷指令最多 ${QUICK_COMMAND_LIMIT} 条，请先删除不用的模板`, 'warn');
+        return { ok: false };
+      }
+      const result = createLocalQuickCommand(stateRef.current, clean);
+      if (!result) {
+        showToast(`快捷指令最多 ${QUICK_COMMAND_LIMIT} 条，请先删除不用的模板`, 'warn');
+        return { ok: false };
+      }
+      updateState(() => result.state);
+      setPersonalizationRevision((value) => value + 1);
+      showToast('已添加快捷指令（本机）');
+      return { ok: true };
+    }
+    try {
+      const response = await client.createQuickCommand(clean);
+      updateState((current) => ({
+        ...current,
+        quickCommands: sortQuickCommands([...current.quickCommands, response.item]).slice(0, QUICK_COMMAND_LIMIT),
+      }));
+      setPersonalizationRevision((value) => value + 1);
+      setPersonalizationSync({ status: 'success', lastSyncedAt: new Date().toISOString(), error: null });
+      showToast('已添加快捷指令');
+      return { ok: true };
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '添加快捷指令失败，请重试', 'warn');
+      return { ok: false };
+    }
+  }
+
+  async function updateQuickCommand(
+    id: string,
+    input: QuickCommandUpdateRequest,
+  ): Promise<PersonalizationMutationResult> {
+    const existing = stateRef.current.quickCommands.find((item) => item.id === id);
+    if (!existing) {
+      showToast('快捷指令不存在或已删除', 'warn');
+      return { ok: false };
+    }
+    if (!authRef.current) {
+      const result = updateLocalQuickCommand(stateRef.current, id, {
+        ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+        ...(input.content !== undefined ? { content: input.content.trim() } : {}),
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      });
+      if (!result) {
+        showToast('快捷指令不存在或已删除', 'warn');
+        return { ok: false };
+      }
+      updateState(() => result.state);
+      setPersonalizationRevision((value) => value + 1);
+      showToast('已保存快捷指令（本机）');
+      return { ok: true };
+    }
+    try {
+      const response = await client.updateQuickCommand(id, {
+        ...input,
+        baseVersion: existing.version,
+      });
+      updateState((current) => ({
+        ...current,
+        quickCommands: sortQuickCommands(
+          current.quickCommands.map((item) => (item.id === id ? response.item : item)),
+        ),
+      }));
+      setPersonalizationRevision((value) => value + 1);
+      setPersonalizationSync({ status: 'success', lastSyncedAt: new Date().toISOString(), error: null });
+      showToast('已保存快捷指令');
+      return { ok: true };
+    } catch (error) {
+      if (isConflictError(error)) {
+        const current = quickCommandFromConflict(error);
+        if (current) {
+          setConfirm({
+            title: '快捷指令已在其他设备更新',
+            message: `云端最新版本：${quickCommandConflictSummary(current)}\n\n你的修改尚未保存，草稿仍保留。可载入云端最新版本，或保留草稿继续编辑后再保存。`,
+            confirmText: '载入云端版本',
+            cancelText: '保留草稿',
+            onConfirm: () => {
+              updateState((latest) => ({
+                ...latest,
+                quickCommands: sortQuickCommands(
+                  latest.quickCommands.map((item) => (item.id === current.id ? current : item)),
+                ),
+              }));
+              setPersonalizationRevision((value) => value + 1);
+              showToast('已载入云端最新快捷指令');
+            },
+          });
+        } else {
+          showToast('快捷指令已在其他设备更新，请刷新后重试', 'warn');
+        }
+        return { ok: false, conflict: true };
+      }
+      showToast(error instanceof Error ? error.message : '保存快捷指令失败，请重试', 'warn');
+      return { ok: false };
+    }
+  }
+
+  async function deleteQuickCommand(id: string): Promise<boolean> {
+    if (!authRef.current) {
+      const result = removeLocalQuickCommand(stateRef.current, id);
+      if (!result.removed) {
+        showToast('快捷指令不存在或已删除', 'warn');
+        return false;
+      }
+      updateState(() => result.state);
+      setPersonalizationRevision((value) => value + 1);
+      showToast('已删除快捷指令（本机）');
+      return true;
+    }
+    try {
+      await client.deleteQuickCommand(id);
+      updateState((current) => ({
+        ...current,
+        quickCommands: current.quickCommands.filter((item) => item.id !== id),
+      }));
+      setPersonalizationRevision((value) => value + 1);
+      showToast('已删除快捷指令');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '删除快捷指令失败，请重试', 'warn');
+      return false;
+    }
+  }
+
+  function askDeleteQuickCommand(id: string, title: string) {
+    const item = stateRef.current.quickCommands.find((candidate) => candidate.id === id);
+    if (!item) return;
+    setConfirm({
+      title: '删除这条快捷指令？',
+      message: `「${title}」删除后不可恢复${authRef.current ? '，并会同步删除账号下的该模板' : '（仅本机）'}。`,
+      confirmText: '删除',
+      danger: true,
+      onConfirm: async () => {
+        await deleteQuickCommand(id);
+      },
+    });
   }
 
   async function fetchQuotaLedger(query?: number | ListQuotaLedgerQuery): Promise<QuotaLedgerResponse> {
@@ -739,6 +1134,7 @@ export function useAppController(): AppController {
     void refreshQuota();
     void refreshSubscription();
     void syncHistory();
+    void syncPersonalization();
     const pending = pendingAuthActionRef.current;
     pendingAuthActionRef.current = null;
     if (pending) {
@@ -768,11 +1164,18 @@ export function useAppController(): AppController {
     setAuth(null);
     setSubscription(null);
     setAccountPage(null);
+    setPersonalizationPage(null);
+    setPersonalizationBack(null);
+    setP1Feature(null);
+    setPersonalizationSync({ status: 'idle', lastSyncedAt: null, error: null });
     setHistorySync(createHistorySyncState());
     historyCursorsRef.current = {};
     setHistoryCursors({});
     setOlderMessagesError(null);
-    updateState((current) => clearServerSessionBindings(setQuota(current, null)));
+    updateState((current) =>
+      resetPersonalizationState(clearServerSessionBindings(setQuota(current, null))),
+    );
+    setPersonalizationRevision((value) => value + 1);
     showToast('已退出登录');
   }
 
@@ -1686,6 +2089,10 @@ export function useAppController(): AppController {
         updateGuestSession(null);
         setSubscription(null);
         setAccountPage(null);
+        setPersonalizationPage(null);
+        setPersonalizationBack(null);
+        setP1Feature(null);
+        setPersonalizationSync({ status: 'idle', lastSyncedAt: null, error: null });
         setHistorySync(createHistorySyncState());
         historyCursorsRef.current = {};
         setHistoryCursors({});
@@ -1693,6 +2100,7 @@ export function useAppController(): AppController {
         setShareHideAttachmentsState(false);
         const fresh = resetLocalState();
         updateState(() => fresh);
+        setPersonalizationRevision((value) => value + 1);
         setSheet(null);
         setConfigTarget(null);
         setLogin(null);
@@ -1784,6 +2192,13 @@ export function useAppController(): AppController {
     iapMode: iapClient.mode,
     screen,
     accountPage,
+    personalizationPage,
+    p1Feature,
+    personalizationSync,
+    personalizationRevision,
+    config,
+    featureFlags: config?.flags ?? DEFAULT_FEATURE_FLAGS,
+    personalizationLimits: config?.limits ?? PERSONALIZATION_LIMITS,
     historySync,
     historyCursors,
     olderMessagesLoading,
@@ -1805,6 +2220,16 @@ export function useAppController(): AppController {
     navigate,
     openAccountPage,
     closeAccountPage,
+    openPersonalization,
+    closePersonalizationPage,
+    openP1Feature,
+    refreshConfig: () => void refreshConfig(),
+    syncPersonalization: () => void syncPersonalization(),
+    savePersona,
+    createQuickCommand,
+    updateQuickCommand,
+    deleteQuickCommand,
+    askDeleteQuickCommand,
     syncHistory: () => void syncHistory(),
     loadOlderMessages,
     fetchQuotaLedger,

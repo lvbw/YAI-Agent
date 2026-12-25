@@ -23,7 +23,9 @@ import {
   type MessageMeta,
   type ModelRef,
   type Persona,
+  type PersonaInput,
   type QuickCommand,
+  type QuickCommandScope,
   type QuotaSummary,
   type Source,
   type TaskStep,
@@ -874,6 +876,90 @@ export function clearServerSessionBindings(state: AppState): AppState {
 
 export function resetLocalState(options: StateFactoryOptions = {}): AppState {
   return createInitialState(options);
+}
+
+/** 仅重置账号级个性化缓存（人设 + 预置快捷指令），保留对话 / 模型 / 额度；用于退出登录与过期清理。 */
+export function resetPersonalizationState(state: AppState, options: StateFactoryOptions = {}): AppState {
+  const timestamp = nowIso(options);
+  return {
+    ...state,
+    persona: { ...DEFAULT_PERSONA, version: 1, updatedAt: timestamp },
+    quickCommands: createLocalPresetQuickCommands((index) => newId(`qc_${index}`, options), timestamp),
+  };
+}
+
+/** 游客 / 未登录模式保存人设：本机版本 +1，不调用服务端。 */
+export function saveLocalPersona(
+  state: AppState,
+  input: PersonaInput,
+  options: StateFactoryOptions = {},
+): AppState {
+  return {
+    ...state,
+    persona: {
+      role: input.role,
+      style: input.style,
+      instructions: input.instructions,
+      version: Math.max(0, state.persona.version) + 1,
+      updatedAt: nowIso(options),
+    },
+  };
+}
+
+export function replaceQuickCommands(state: AppState, items: readonly QuickCommand[]): AppState {
+  return { ...state, quickCommands: items.slice(0, QUICK_COMMAND_LIMIT) };
+}
+
+/** 游客 / 未登录模式新建快捷指令；达到 20 条上限返回 null。 */
+export function createLocalQuickCommand(
+  state: AppState,
+  input: { title: string; content: string; scope: QuickCommandScope },
+  options: StateFactoryOptions = {},
+): { state: AppState; item: QuickCommand } | null {
+  if (state.quickCommands.length >= QUICK_COMMAND_LIMIT) return null;
+  const timestamp = nowIso(options);
+  const maxOrder = state.quickCommands.reduce((max, item) => Math.max(max, item.sortOrder), 0);
+  const item: QuickCommand = {
+    id: newId('qc', options),
+    title: input.title,
+    content: input.content,
+    scope: input.scope,
+    source: 'user',
+    sortOrder: maxOrder + 1,
+    version: 1,
+    updatedAt: timestamp,
+  };
+  return { state: { ...state, quickCommands: [...state.quickCommands, item] }, item };
+}
+
+/** 游客 / 未登录模式编辑快捷指令：仅更新合法字段并递增版本。 */
+export function updateLocalQuickCommand(
+  state: AppState,
+  id: string,
+  patch: { title?: string; content?: string; scope?: QuickCommandScope },
+  options: StateFactoryOptions = {},
+): { state: AppState; item: QuickCommand } | null {
+  const index = state.quickCommands.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const existing = state.quickCommands[index]!;
+  const item: QuickCommand = {
+    ...existing,
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.content !== undefined ? { content: patch.content } : {}),
+    ...(patch.scope !== undefined ? { scope: patch.scope } : {}),
+    version: existing.version + 1,
+    updatedAt: nowIso(options),
+  };
+  const next = state.quickCommands.slice();
+  next[index] = item;
+  return { state: { ...state, quickCommands: next }, item };
+}
+
+/** 游客 / 未登录模式删除快捷指令。 */
+export function removeLocalQuickCommand(state: AppState, id: string): { state: AppState; removed: boolean } {
+  const next = state.quickCommands.filter((item) => item.id !== id);
+  if (next.length === state.quickCommands.length) return { state, removed: false };
+  return { state: { ...state, quickCommands: next }, removed: true };
 }
 
 /** 为内置模型请求构造严格对话历史（只含 user / assistant，排除流式占位）。 */

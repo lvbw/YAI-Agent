@@ -848,3 +848,156 @@ describe('ServerClient cross-device sessions / ledger / shares', () => {
     expect(requests).toHaveLength(4);
   });
 });
+
+describe('ServerClient v1.1 personalization', () => {
+  it('GET /api/v1/config 公开读取（不带登录态），解析 flags / limits / promptVersion', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl, requests } = fakeFetch(({ url }) => {
+      if (url === `${base}/api/v1/config`) {
+        return jsonResponse(200, {
+          flags: { memory: false, customAgents: true },
+          limits: { quickCommands: 20, memories: 100, customAgents: 10 },
+          promptVersion: '2026.12-v1.1.0',
+        });
+      }
+      return jsonResponse(404, {});
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const config = await client.getConfig();
+    expect(config.flags).toEqual({ memory: false, customAgents: true });
+    expect(config.limits.quickCommands).toBe(20);
+    expect(config.promptVersion).toBe('2026.12-v1.1.0');
+    expect(headerValue(requests[0]!.init, 'authorization')).toBeUndefined();
+  });
+
+  it('人设读取 / 保存携带 baseVersion，strict 校验并映射 409 CONFLICT 当前值', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const cloudPersona = {
+      role: '云端角色',
+      style: 'professional',
+      instructions: '云端指令',
+      version: 3,
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    };
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      const method = init?.method ?? 'GET';
+      if (url === `${base}/api/v1/personalization/persona` && method === 'GET') {
+        return jsonResponse(200, {
+          persona: { role: '', style: 'default', instructions: '', version: 1, updatedAt: '2026-12-25T09:00:00.000Z' },
+        });
+      }
+      if (url === `${base}/api/v1/personalization/persona` && method === 'PUT') {
+        return jsonResponse(409, {
+          error: { code: 'CONFLICT', message: '人设已被其他设备更新', details: { current: cloudPersona } },
+        });
+      }
+      return jsonResponse(404, {});
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const initial = await client.getPersona();
+    expect(initial.persona).toMatchObject({ role: '', style: 'default', version: 1 });
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+
+    const conflict = await client
+      .updatePersona({ role: '新角色', style: 'concise', instructions: '先给结论', baseVersion: 1 })
+      .catch((error: unknown) => error);
+    expect(conflict).toBeInstanceOf(ApiError);
+    expect(conflict).toMatchObject({ code: 'CONFLICT', status: 409 });
+    expect((conflict as ApiError).details).toEqual({ current: cloudPersona });
+    expect(JSON.parse(String(requests[1]!.init?.body))).toEqual({
+      role: '新角色',
+      style: 'concise',
+      instructions: '先给结论',
+      baseVersion: 1,
+    });
+
+    // strict 校验：超长 / 未知字段 / 非法风格在客户端拦截，不发请求
+    await expect(
+      client.updatePersona({ role: '角'.repeat(41), style: 'default', instructions: '' }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(
+      client.updatePersona({ role: '角色', style: 'default', instructions: '', apiKey: 'sk-x' } as never),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(2);
+  });
+
+  it('快捷指令列表 / 新建 / 编辑 / 删除，携带 baseVersion 并映射 422 LIMIT_EXCEEDED', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const item = {
+      id: 'qc-1',
+      title: '总结成 3 条',
+      content: '把上面的内容总结成 3 条要点。',
+      scope: 'all',
+      source: 'preset',
+      sortOrder: 1,
+      version: 1,
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    };
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      const method = init?.method ?? 'GET';
+      if (url === `${base}/api/v1/personalization/quick-commands` && method === 'GET') {
+        return jsonResponse(200, { items: [item], limit: 20 });
+      }
+      if (url === `${base}/api/v1/personalization/quick-commands` && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { title: string; scope: string; content: string };
+        if (body.title === '超限') {
+          return jsonResponse(422, { error: { code: 'LIMIT_EXCEEDED', message: '快捷指令最多 20 条' } });
+        }
+        return jsonResponse(201, {
+          item: { ...item, id: 'qc-2', title: body.title, content: body.content, scope: body.scope, source: 'user', version: 1 },
+        });
+      }
+      if (url === `${base}/api/v1/personalization/quick-commands/qc-1` && method === 'PATCH') {
+        return jsonResponse(200, { item: { ...item, title: '改过的标题', version: 2 } });
+      }
+      if (url === `${base}/api/v1/personalization/quick-commands/qc-1` && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'missing' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const listed = await client.listQuickCommands();
+    expect(listed.items).toHaveLength(1);
+    expect(listed.limit).toBe(20);
+
+    const created = await client.createQuickCommand({ title: '新模板', content: '内容', scope: 'research' });
+    expect(created.item).toMatchObject({ id: 'qc-2', title: '新模板', scope: 'research' });
+
+    const updated = await client.updateQuickCommand('qc-1', {
+      title: '改过的标题',
+      content: '内容',
+      scope: 'all',
+      baseVersion: 1,
+    });
+    expect(updated.item).toMatchObject({ title: '改过的标题', version: 2 });
+    expect(JSON.parse(String(requests[2]!.init?.body))).toEqual({
+      title: '改过的标题',
+      content: '内容',
+      scope: 'all',
+      baseVersion: 1,
+    });
+
+    await expect(client.deleteQuickCommand('qc-1')).resolves.toBeUndefined();
+
+    const limitError = await client
+      .createQuickCommand({ title: '超限', content: '内容', scope: 'all' })
+      .catch((error: unknown) => error);
+    expect(limitError).toMatchObject({ code: 'LIMIT_EXCEEDED', status: 422 });
+
+    // strict 校验：空标题 / 空内容 / 额外字段 / 空 id 均不发请求
+    const beforeInvalid = requests.length;
+    await expect(client.createQuickCommand({ title: '', content: '内容', scope: 'all' })).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    await expect(client.createQuickCommand({ title: '标题', content: '', scope: 'all' })).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    await expect(
+      client.createQuickCommand({ title: '标题', content: '内容', scope: 'all', apiKey: 'sk-x' } as never),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(client.deleteQuickCommand('   ')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(beforeInvalid);
+  });
+});

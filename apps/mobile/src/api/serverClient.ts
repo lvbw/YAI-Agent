@@ -8,6 +8,9 @@ import {
   ListMessagesQuerySchema,
   ListQuotaLedgerQuerySchema,
   ListSessionsQuerySchema,
+  PersonaUpdateRequestSchema,
+  QuickCommandCreateRequestSchema,
+  QuickCommandUpdateRequestSchema,
   SubscriptionRestoreRequestSchema,
   SubscriptionVerifyRequestSchema,
   UpdateSessionRequestSchema,
@@ -20,6 +23,7 @@ import {
   type AuthVerifyRequest,
   type BuiltinChatRequest,
   type ChatStreamEvent,
+  type ConfigResponse,
   type CreateSessionRequest,
   type CreateShareRequest,
   type CreateShareResponse,
@@ -30,6 +34,12 @@ import {
   type ListMessagesQuery,
   type ListQuotaLedgerQuery,
   type ListSessionsQuery,
+  type PersonaResponse,
+  type PersonaUpdateRequest,
+  type QuickCommandCreateRequest,
+  type QuickCommandListResponse,
+  type QuickCommandResponse,
+  type QuickCommandUpdateRequest,
   type QuotaLedgerResponse,
   type QuotaSummary,
   type SessionListResponse,
@@ -153,6 +163,14 @@ export class ServerClient {
     return this.parseJson<T>(response);
   }
 
+  private async publicGet<T>(path: string): Promise<T> {
+    const response = await this.fetchImpl(this.endpoint(path), {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    });
+    return this.parseJson<T>(response);
+  }
+
   private async refreshSession(): Promise<AuthSessionResponse | null> {
     const current = this.auth.getSession();
     if (!current?.refreshToken) return null;
@@ -264,6 +282,62 @@ export class ServerClient {
 
   async getQuota(): Promise<QuotaSummary> {
     return this.authorizedJson<QuotaSummary>('/api/v1/quota', { method: 'GET' });
+  }
+
+  /** 启动时拉取 feature flags / 上限 / 提示词版本（公开只读；P1 flag 默认关闭）。 */
+  async getConfig(): Promise<ConfigResponse> {
+    return this.publicGet<ConfigResponse>('/api/v1/config');
+  }
+
+  /** 账号级人设（登录用户；游客只走本机，不调用此接口）。 */
+  async getPersona(): Promise<PersonaResponse> {
+    return this.authorizedJson<PersonaResponse>('/api/v1/personalization/persona', { method: 'GET' });
+  }
+
+  /** 保存账号级人设：携带 baseVersion；版本冲突返回 409 CONFLICT（details.current 为服务端当前值）。 */
+  async updatePersona(input: PersonaUpdateRequest): Promise<PersonaResponse> {
+    const payload = this.validate(PersonaUpdateRequestSchema.safeParse(input));
+    return this.authorizedJson<PersonaResponse>('/api/v1/personalization/persona', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /** 账号级快捷指令列表（首次调用服务端幂等播种 4 条预置；只返回未删除项）。 */
+  async listQuickCommands(): Promise<QuickCommandListResponse> {
+    return this.authorizedJson<QuickCommandListResponse>('/api/v1/personalization/quick-commands', { method: 'GET' });
+  }
+
+  async createQuickCommand(input: QuickCommandCreateRequest): Promise<QuickCommandResponse> {
+    const payload = this.validate(QuickCommandCreateRequestSchema.safeParse(input));
+    return this.authorizedJson<QuickCommandResponse>('/api/v1/personalization/quick-commands', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  /** 编辑快捷指令：携带 baseVersion；归属他人 / 不存在 404，版本冲突 409。 */
+  async updateQuickCommand(id: string, input: QuickCommandUpdateRequest): Promise<QuickCommandResponse> {
+    if (!id.trim()) throw new ApiError('INVALID_REQUEST', '快捷指令 id 不能为空', { status: 400 });
+    const payload = this.validate(QuickCommandUpdateRequestSchema.safeParse(input));
+    return this.authorizedJson<QuickCommandResponse>(
+      `/api/v1/personalization/quick-commands/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  /** 删除快捷指令（服务端软删除 tombstone；204）。 */
+  async deleteQuickCommand(id: string): Promise<void> {
+    if (!id.trim()) throw new ApiError('INVALID_REQUEST', '快捷指令 id 不能为空', { status: 400 });
+    await this.authorizedJson<void>(`/api/v1/personalization/quick-commands/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   }
 
   /**

@@ -30,6 +30,10 @@ import { ConfigScreen } from './src/screens/ConfigScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { LedgerScreen } from './src/screens/LedgerScreen';
 import { SharesScreen } from './src/screens/SharesScreen';
+import { PersonalizationScreen } from './src/screens/PersonalizationScreen';
+import { PersonaScreen } from './src/screens/PersonaScreen';
+import { QuickCommandsScreen } from './src/screens/QuickCommandsScreen';
+import { P1PlaceholderScreen } from './src/screens/P1PlaceholderScreen';
 
 const TABS: Array<{ id: ScreenName; label: string; mark: string }> = [
   { id: 'chat', label: '对话', mark: '聊' },
@@ -62,9 +66,16 @@ function AppShell() {
     );
   }
 
+  const onBrandCover =
+    screen === 'launch' &&
+    !controller.personalizationPage &&
+    !controller.accountPage &&
+    !controller.configTarget &&
+    !controller.login;
+
   return (
     <View style={styles.root}>
-      <StatusBar style={screen === 'launch' ? 'light' : resolved.scheme === 'dark' ? 'light' : 'dark'} />
+      <StatusBar style={onBrandCover ? 'light' : resolved.scheme === 'dark' ? 'light' : 'dark'} />
       <View style={styles.flex}>
         {screen === 'launch' ? <LaunchScreen controller={controller} /> : null}
         {screen === 'chat' ? <ChatScreen controller={controller} /> : null}
@@ -104,6 +115,30 @@ function AppShell() {
       {controller.accountPage === 'shares' ? (
         <View style={StyleSheet.absoluteFill} pointerEvents="auto">
           <SharesScreen controller={controller} />
+        </View>
+      ) : null}
+
+      {controller.personalizationPage === 'hub' ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+          <PersonalizationScreen controller={controller} />
+        </View>
+      ) : null}
+
+      {controller.personalizationPage === 'persona' ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+          <PersonaScreen controller={controller} />
+        </View>
+      ) : null}
+
+      {controller.personalizationPage === 'quickCommands' ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+          <QuickCommandsScreen controller={controller} />
+        </View>
+      ) : null}
+
+      {controller.personalizationPage === 'p1' ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+          <P1PlaceholderScreen controller={controller} />
         </View>
       ) : null}
 

@@ -49,7 +49,17 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
           </View>
           <Text style={styles.wordmarkText}>YAI-Agent</Text>
         </View>
-        <Badge label="MVP · 1.1" tone="primary" />
+        <View style={styles.topRight}>
+          <Badge label="MVP · 1.1" tone="primary" />
+          <Pressable
+            style={styles.personalizeButton}
+            onPress={() => controller.openPersonalization('hub')}
+            accessibilityRole="button"
+            accessibilityLabel="打开个性化"
+          >
+            <Text style={styles.personalizeButtonText}>个性化</Text>
+          </Pressable>
+        </View>
       </View>
 
       <View style={styles.hero}>
@@ -103,6 +113,10 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
         <Text style={styles.trustItem}>BYOK 永久免费</Text>
         <Text style={styles.trustDot}>·</Text>
         <Text style={styles.trustItem}>默认不用于训练</Text>
+        <Text style={styles.trustDot}>·</Text>
+        <Pressable onPress={() => controller.openPersonalization('persona')} accessibilityRole="button">
+          <Text style={styles.trustLink}>设置人设 ›</Text>
+        </Pressable>
       </View>
 
       <Text style={styles.footer}>
@@ -117,8 +131,18 @@ function createStyles(cover: BrandCoverTokens, fs: (n: number) => number) {
   return StyleSheet.create({
   flex: { flex: 1 },
   content: { justifyContent: 'space-between', gap: spacing.lg, paddingBottom: 28 },
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  wordmark: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  wordmark: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  topRight: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' },
+  personalizeButton: {
+    borderWidth: 1,
+    borderColor: cover.border,
+    backgroundColor: cover.surface,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  personalizeButtonText: { fontSize: fs(12), color: cover.text, fontWeight: '700' },
   mark: {
     width: 28,
     height: 28,
@@ -170,6 +194,7 @@ function createStyles(cover: BrandCoverTokens, fs: (n: number) => number) {
   accountArrow: { fontSize: fs(18), color: cover.textMuted },
   trust: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' },
   trustItem: { fontSize: fs(12), color: cover.textMuted },
+  trustLink: { fontSize: fs(12), color: cover.accent, fontWeight: '700' },
   trustDot: { fontSize: fs(12), color: cover.faint },
   footer: { fontSize: fs(11), color: cover.textMuted, lineHeight: fs(17), textAlign: 'center' },
   });

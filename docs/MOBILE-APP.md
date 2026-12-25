@@ -1,7 +1,7 @@
-# 移动端实现说明（Phase 2 第 4 项 + 第 5 项账号 / IAP 接入 + v1.1 主题系统 / 个性化数据层）
+# 移动端实现说明（Phase 2 第 4 项 + 第 5 项账号 / IAP 接入 + v1.1 个性化 P0）
 
 > 配套文档：[ADR-0001 架构决策](./ADR-0001-architecture.md)、[ADR-0002 v1.1 个性化](./ADR-0002-personalization-v1.1.md)、[实现边界说明](./IMPLEMENTATION-BOUNDARIES.md)、[ADR-0002 研究与文档管线](./ADR-0002-research-document-pipeline.md)。  
-> **v1.1（2026-12-25，`feat/v1.1-personalization-p0-core`）**：已落地设备级主题系统（语义 token / 3 明暗 × 4 主题色 × 3 字号 / 系统无障碍缩放 / 启动页固定 `brandCover` / 现有 9 页面与组件逐页迁移）、本地个性化数据层（人设 / 快捷指令默认播种 / 消息 meta）、BYOK 共享 `PromptAssembler` 注入与导出 / 删除扩展；**个性化 Hub / 人设页 / 外观面板 / 快捷指令管理页与浮层、启动页 / 我的页 / 对话页入口（P0-5）留待下一任务**。
+> **v1.1（2026-12-25，`feat/v1.1-personalization-p0-mobile`，基于 `feat/v1.1-personalization-p0-core` `5322da7`）**：在设备级主题系统（语义 token / 3 明暗 × 4 主题色 × 3 字号 / 系统无障碍缩放 / 启动页固定 `brandCover`）与本地个性化数据层之上，完成 **P0-5 / P0-6**：个性化 Hub、人设与自定义指令页（含任务型智能体保留结构文案）、外观面板（设备本地存储）、快捷指令管理页与输入框浮层（20 条 / 409 冲突提示 / 追加不覆盖不自动发送）、启动页 / 我的页 / 对话页入口、账号级人设 / 快捷指令 `version/baseVersion` 同步与 409 冲突提示、P1「逐步开放」占位（demo/test flag 开、生产关）、导出 / 删除覆盖新实体；DV-15 3×4×3 以可执行矩阵回归 + 源码静态审计验证（无真机环境未做真机截图）。
 > 范围：`apps/mobile` 完整 6 页面 + 登录页 + 账号子页（额度流水 / 我的分享）+ 浮层交互，适配验证码登录、游客 1 次内置通用对话与 IAP（mock 模拟购买 / 恢复购买 / Pro 有效期）；第 4 项阶段不改动 `packages/shared` 与服务端，第 5 项起同步扩展共享账号契约与服务端订阅 / 会话 / 流水接口（见边界文档 2.3）。本轮补齐移动端细节：跨设备会话 / 消息游标分页与更早消息按需加载、额度流水分页、单条消息分享与隐藏附件开关；同步对 `@yai/shared` 契约、服务端接口与迁移做最小扩展（见边界文档 2.2 / 2.3）。
 
 ## 1. 页面、浮层与入口
@@ -17,7 +17,11 @@
 | 我的 | `src/screens/MeScreen.tsx` | 资料卡（登录 / 退出）、计划与额度、跨设备历史同步状态与手动同步、额度流水入口、我的分享入口、当前数据去向、导出我的数据、删除全部本地数据（二次确认）、隐私说明、启动页入口 |
 | 额度流水 | `src/screens/LedgerScreen.tsx` | 加载 / 空态 / 错误重试 / 刷新；当前额度卡；按时间倒序展示预估、实扣、停止、失败、套餐调整、退回流水（原因标签、delta、meta 摘要、时间与周期）；「加载更多流水」按游标分页追加（失败保留旧数据可重试） |
 | 我的分享 | `src/screens/SharesScreen.tsx` | 加载 / 空态 / 错误重试 / 刷新；分享列表（标题、状态 active / revoked / expired、链接、创建 / 撤销 / 过期时间）；有效链接复制 / 打开；撤销二次确认后刷新；空态可跳转会话分享 |
-| 模型选择 / 智能体切换 / 升级 / 额度不足 / 会话 / 分享浮层 | `src/components/sheets.tsx` | 底部浮层：模型选择、智能体切换、Pro 介绍与 IAP（模拟购买月付 / 年付、恢复购买、Pro 有效期；mock 模式不产生真实扣费）、额度不足（使用自有模型 / 升级 Pro）、会话列表（云端历史同步状态 / 加载 / 空 / 错误重试、新建 / 切换 / 清空 / 导出、分享当前对话为只读链接）、分享浮层（整段对话 / 单条消息、隐藏附件与文档引用开关、生成后复制链接） |
+| 个性化 Hub | `src/screens/PersonalizationScreen.tsx` | 预览卡、人设摘要入口、外观面板（3 明暗 × 4 主题色 × 3 字号即时切换、设备本地存储）、快捷指令摘要入口、P1「逐步开放」入口（记忆与偏好 / 我的智能体）、账号级同步状态与立即同步 / 登录提示 |
+| 人设与自定义指令 | `src/screens/PersonaScreen.tsx` | 角色 ≤40 / 5 风格 / 自定义指令 ≤500、字段级错误与计数、填入示例 / 恢复默认 / 保存、当前已生效摘要、任务型智能体保留结构文案、BYOK 数据去向说明、409 冲突提示保留草稿 / 可载入云端版本 |
+| 快捷指令管理 | `src/screens/QuickCommandsScreen.tsx` | 列表（预置 / 自定义、作用域、版本）、新建 / 编辑（标题 ≤20 / 内容 ≤500 / 适用智能体、字段级校验、重复标题提示）、删除二次确认、20 条上限禁用新增、空态、409 冲突提示 |
+| P1「逐步开放」占位 | `src/screens/P1PlaceholderScreen.tsx` | 记忆与偏好 / 我的智能体占位说明、flag 状态（demo/test 开、生产关）、首版边界与上线硬门槛；不提供 P1 功能操作 |
+| 模型选择 / 智能体切换 / 快捷指令 / 升级 / 额度不足 / 会话 / 分享浮层 | `src/components/sheets.tsx` | 底部浮层：模型选择、智能体切换、快捷指令（当前智能体可用 + 全部、点击插入不自动发送、空态与管理入口）、Pro 介绍与 IAP（模拟购买月付 / 年付、恢复购买、Pro 有效期；mock 模式不产生真实扣费）、额度不足（使用自有模型 / 升级 Pro）、会话列表（云端历史同步状态 / 加载 / 空 / 错误重试、新建 / 切换 / 清空 / 导出、分享当前对话为只读链接）、分享浮层（整段对话 / 单条消息、隐藏附件与文档引用开关、生成后复制链接） |
 | 引用定位 / 产物预览 / 确认对话框 | `src/components/sheets.tsx`、`src/components/ui.tsx` | 文档引用按 `attachmentId + chunkId` 拉取真实原文分块；研究 / 文档产物预览与 MD / PDF 导出；二次确认对话框 |
 
 底部导航固定为：**对话 / 智能体 / 模型 / 我的**；启动页通过启动进入，也可从「我的 → 启动页」回到启动页。
@@ -83,7 +87,14 @@
   - 导出包新增 `persona / quickCommands / appearance` 与消息 `meta`，仍逐字段白名单构造、永不含 `apiKey`；「删除全部本地数据」同时清除外观键并恢复默认主题 / 人设 / 预置快捷指令。
 - **BYOK 提示词编排**（`src/providers/directClient.ts`）：
   - 直连前调用共享 `assemblePrompt`（安全 → 通用任务契约 → 人设 / 指令 → 风格），以 system 消息注入；不改变设备端直连、不扣平台额度、不复制 Key；配置页与对话上下文条提示「人设文本会随请求发往服务商」。
-- **待下一任务（P0-5）**：个性化 Hub、人设与指令页、外观面板、快捷指令管理页 / 输入框浮层、启动页右上「个性化」+ 信任区「设置人设」、我的页个性化摘要卡、对话上下文条人设入口 / 输入框快捷指令按钮、账号级人设 / 快捷指令同步与冲突提示、P1 入口「逐步开放」占位。
+- **P0-5 / P0-6 个性化页面、入口与账号级同步（本分支已落地）**：
+  - **入口**：启动页右上「个性化」按钮 + 信任区「设置人设 ›」；我的页资料卡下个性化摘要卡（人设 / 外观 / 快捷指令条数 / 同步态 / P1 占位说明）；对话页上下文条下「人设：… ›」与「记忆：逐步开放 ›」，输入框左侧「快捷指令」按钮；底部导航仍固定 4 个 Tab（对话 / 智能体 / 模型 / 我的），个性化页面以全屏浮层打开。
+  - **个性化 Hub**：预览卡、人设摘要、外观面板（`THEME_MODES` / `ACCENT_IDS` / `FONT_SIZE_IDS` 全部来自共享契约；`updateAppearance` 即时生效并写入设备级 `yai.mobile.appearance.v1`，不重置会话 / 模型 / 登录）、快捷指令摘要、P1 入口、同步状态与「立即同步」。
+  - **人设页**：角色 ≤40 / 5 风格 / 指令 ≤500；空值允许保存（恢复默认）；字段级错误不保存；保存后下一轮生效、旧消息不改写；任务型智能体保留结构文案（研究 ≥5 来源与引用、文档无依据拒答）；BYOK 提示人设文本会随请求发给服务商、不包含 Key。
+  - **快捷指令管理 / 浮层**：契约上限 20 条、标题 ≤20、内容 ≤500（首版预置 4 条可编辑示例；P1 记忆注入的「≤20 条 / 1200 字」为独立口径，仅在占位页说明）；管理页支持新建 / 编辑 / 删除（确认）/ 作用域（全部 / 通用 / 研究 / 文档）/ 字段级错误 / 重复标题提示 / 达 20 条禁用新增 / 空态；浮层只显示当前智能体可用 + 全部；点击模板由纯函数 `insertQuickCommandText` 插入：空输入直接填入，非空追加到光标 / 末尾（必要时补换行），不覆盖、不自动发送。
+  - **账号级同步与 409 冲突**：登录 / 启动（已保存登录态）/ 打开 Hub / 登录成功自动同步；`GET/PUT /api/v1/personalization/persona` 与 `GET/POST/PATCH/DELETE /api/v1/personalization/quick-commands`；保存人设 / 编辑快捷指令携带 `baseVersion`，服务端返回 409 `CONFLICT` 时解析 `details.current`，弹窗提示云端当前值并可「载入云端版本」或「保留草稿」，保存失败不产生半保存、不丢草稿；游客模式只改本机（版本递增），登录后按 Q7 合并（账号为空且本机有内容 → 采纳本机并回传；账号非空 → 账号权威）；退出登录 / 登录过期 / 删除全部数据清理个性化缓存，避免跨账号串数据。
+  - **P1「逐步开放」占位**：启动时拉取公开 `GET /api/v1/config` 的 `flags`（默认 `false`；demo/test 可用 `FEATURE_MEMORY` / `FEATURE_CUSTOM_AGENTS` 开启，生产保持关闭）；Hub 与占位页展示「P1 · 逐步开放」与 flag 状态、首版边界与上线硬门槛；不创建记忆、不提供工具 / 知识库；flag 关闭不影响 P0 与现有对话主线。
+  - **导出 / 删除**：导出包继续包含 `persona / quickCommands / appearance` 与消息 `meta`（逐字段白名单，永不含 Key）；删除全部本地数据清除外观键并重置人设 / 预置快捷指令。
 
 ## 3. 数据存储边界
 
@@ -107,7 +118,8 @@ apps/mobile/
 │   ├── api/serverClient.ts         # REST + SSE 客户端（Bearer / 401 refresh / strict 校验 / 错误信封；会话与消息、额度流水、分享列表 / 创建 / 撤销）
 │   ├── api/errors.ts               # ApiError 与统一错误信封解析
 │   ├── core/                       # 纯逻辑（无 RN / Expo 依赖，单测覆盖）
-│   │   ├── state.ts                # 状态初始化 / 归一化、会话 / 消息、模型切换与删除、SSE 事件归约、重新生成准备
+│   │   ├── state.ts                # 状态初始化 / 归一化、会话 / 消息、模型切换与删除、SSE 事件归约、重新生成准备、个性化本地状态
+│   │   ├── personalization.ts      # 外观 / 人设 / 快捷指令摘要与文案、过滤与插入、登录合并、409 冲突解析、P1 占位文案（v1.1）
 │   │   ├── sync.ts                 # 跨设备历史拉取后的会话 / 消息合并（含更早分页插入）、统计与同步状态文案
 │   │   ├── ledger.ts               # 额度流水原因标签 / tone / delta / meta 白名单摘要
 │   │   ├── shares.ts               # 分享状态文案、生命周期文案、整段会话 / 单条消息白名单分享请求与 hideAttachments
@@ -115,15 +127,15 @@ apps/mobile/
 │   │   ├── iap.ts                  # 模拟购买负载 / 时长 / 白名单解析 / 权益有效期文案
 │   │   ├── models.ts / quota.ts / format.ts / attachments.ts / authSession.ts / export.ts / history.ts / ids.ts
 │   ├── config/                     # api.ts（服务端地址）/ iap.ts（EXPO_PUBLIC_IAP_MODE）
-│   ├── hooks/useAppController.ts   # 应用控制器：状态 + API + 流式 + 游客体验 + IAP + 附件上传 + 跨设备历史分页同步 / 更早消息 + 账号子页 + 分享浮层 / 单条消息分享 + 导出 / 删除 + 浮层
+│   ├── hooks/useAppController.ts   # 应用控制器：状态 + API + 流式 + 游客体验 + IAP + 附件上传 + 跨设备历史分页同步 / 更早消息 + 账号子页 + 分享浮层 / 单条消息分享 + 个性化同步 / 409 冲突 / 快捷指令 CRUD + P1 flags + 导出 / 删除 + 浮层
 │   ├── security/                   # keyStore.ts（Key）/ sessionStore.ts（登录令牌 + 游客令牌）
 │   ├── storage/localStore.ts       # AsyncStorage 本机持久化
 │   ├── services/                   # iapService.ts（mock / live 可插拔）/ 附件选择 / 文本与二进制分享
 │   ├── providers/directClient.ts   # BYOK 设备端直连 + 共享 PromptAssembler 注入（v1.1）
 │   ├── theme/                      # ThemeProvider / useTheme / useThemedStyles / 设备级外观持久化 / brandCover（v1.1）
 │   ├── components/                 # ui.tsx / sheets.tsx / MessageItem.tsx / MarkdownText.tsx
-│   └── screens/                    # Launch / Chat / Agents / Models / Config / Me / Login / Ledger / Shares
-└── test/                           # vitest 单测（core 21 + account 10 + serverClient 24 + personalization 7 = 62 个）
+│   └── screens/                    # Launch / Chat / Agents / Models / Config / Me / Login / Ledger / Shares / Personalization / Persona / QuickCommands / P1Placeholder
+└── test/                           # vitest 单测（core 21 + account 10 + serverClient 27 + personalization 16 + visual-matrix 3 = 77 个）
 ```
 
 ## 5. 验证情况（2026-12-25）
@@ -131,12 +143,17 @@ apps/mobile/
 **已执行并通过（本轮移动端细节补齐后重跑）：**
 
 - `pnpm --filter @yai/mobile typecheck`：`tsc --noEmit` 通过。
-- `pnpm --filter @yai/mobile test`：**62 个单测通过**（`core.test.ts` 21 个 + `account.test.ts` 10 个 + `serverClient.test.ts` 24 个 + `personalization.test.ts` 7 个：旧状态默认补齐、归一化过滤与 20 条上限、SSE / BYOK meta、导出含人设 / 快捷指令 / 外观且不含 Key、云端合并保留 meta、共享 PromptAssembler 组装、重置默认）：
+- `pnpm --filter @yai/mobile test`：**77 个单测通过**（`core.test.ts` 21 个 + `account.test.ts` 10 个 + `serverClient.test.ts` 27 个 + `personalization.test.ts` 16 个 + `visual-matrix.test.ts` 3 个）：
+  - v1.1 个性化（`personalization.test.ts` 16 个）：旧状态默认补齐、归一化过滤与 20 条上限、SSE / BYOK meta、导出含人设 / 快捷指令 / 外观且不含 Key、云端合并保留 meta、共享 PromptAssembler 组装、重置默认；外观摘要 3×4×3 标签、快捷指令按智能体过滤 / 空输入填入 / 非空追加到光标或末尾 / 不覆盖不自动发送 / 草稿字段级校验 / 重复标题提示、本机人设与快捷指令版本递增 / 20 条上限 / 删除与重置、登录合并（空账号采纳本机并回传 / 非空账号权威）、409 冲突解析、P1 占位文案随 flag 变化、导出与清理覆盖新实体。
+  - API 客户端（`serverClient.test.ts` 27 个，新增 3 个）：`GET /api/v1/config` 公开读取（不带登录态）、人设 GET / PUT 携带 `baseVersion` 与 409 `details.current` 映射 + strict 校验、快捷指令列表 / 新建 / 编辑 / 删除 + `baseVersion` + 422 `LIMIT_EXCEEDED` + strict 校验。
+  - DV-15 视觉矩阵（`visual-matrix.test.ts` 3 个）：36 组合 × 浅 / 深系统回退共 72 行对比度 / 字号 / `brandCover` 不变性校验；语义色不被主题色改变；源码静态审计无硬编码 hex、无未缩放 `fontSize`。可通过 `pnpm --filter @yai/mobile visual:matrix` 单独执行。
+  - 以下为原有测试覆盖摘要：
   - 状态核心：每智能体独立会话、多会话新建 / 切换 / 清空、同会话切换模型系统提示与旧标注、SSE 事件顺序与额度同步、停止 / 拒答 / 失败、重新生成不重复用户消息（含发送前失败不携带 `regenerateOf`）、删除模型回退与提示、持久化归一化 / 脱敏（剔除 `apiKey` 与未知字段）、导出包不含明文 Key 且含产物内容、文档校验、登录会话解析、游客会话解析 / 过期与次数判断、mock 购买负载时长 / 白名单解析 / 权益有效期、额度 helper、历史构造。
   - 账号页纯逻辑（`account.test.ts`）：跨设备会话 / 消息合并（按 `serverMessageId` / 内容 + 最近时间配对、本地 id / 附件 / 系统提示 / BYOK 消息保留、远端权威字段与产物引用、按时间插入、新会话加入对应智能体、当前会话不变、重复拉取幂等）、更早分页插入与重复拉取幂等、本地流式占位升级为远端完整回答、空列表 / 未知智能体跳过 / 同步状态文案、`artifactId` 持久化归一化且不落 `apiKey`、额度流水原因 / delta / meta 摘要、分享状态 / 生命周期文案、从会话构造白名单分享请求（过滤系统提示 / 空消息、去重来源、截断上限、不含 `apiKey`）、`hideAttachments` 隐藏文档附件来源、单条消息分享仅带该消息及其自身来源 / 产物。
   - API 客户端：验证码登录与 session 保存、strict 校验拦截非法入参、429 限流信封、401 refresh 轮换重试、refresh 失败清会话回调、登出、SSE 事件顺序与契约校验、402 额度错误信封、abort 返回已停止、上传 presign / 直传不带登录令牌 / host 改写 / complete、文档列表与详情、产物导出与 UTF-8 文件名、游客会话领取 / 游客令牌对话不写登录态、`GUEST_CHAT_EXHAUSTED` 错误码保留、订阅校验 / 恢复 / 状态 / 额度流水 API 与错误映射、strict 拦截 apiKey；跨设备会话列表 / 消息拉取 / 创建 / 修改 / 删除与 query strict 校验、分享列表 / 创建 / 撤销与白名单 strict 校验 / 403 映射、额度流水 limit 1–100 校验；新增会话 / 消息 / 额度流水 `limit + cursor` 查询参数与 `nextCursor` 解析、空游标 / 额外字段 strict 拦截。
-- `npx expo export --platform ios --output-dir /tmp/yai-mobile-export`（在 `apps/mobile` 下执行）：Metro 成功产出 iOS bundle（782 modules，2.6MB），说明 JS/TS 依赖与新增页面 / 组件树可被 Expo 正常打包。
-- `pnpm check`（全仓，v1.1 本轮）：`packages/shared` 53 个单测通过（新增 personalization 10 / theme 8 / prompt 10）；`apps/mobile` 62 个单测通过；`apps/server` 129 个测试通过（115 单测 + 14 个 Postgres 集成测试，本地 PostgreSQL 17.12 + pgvector 1.0.0 实测，`0006`/`0007` 迁移与并发上限锁通过）；全仓 typecheck（含 Web 只读页）通过；`pnpm build` 通过；`expo export --platform ios` Metro 打包成功（787 modules，2.7MB）。
+- `npx expo export --platform ios --output-dir /tmp/yai-mobile-export`（在 `apps/mobile` 下执行）：Metro 成功产出 iOS bundle（**792 modules，2.7MB**），说明 JS/TS 依赖与新增页面 / 组件树可被 Expo 正常打包。
+- `pnpm check`（全仓，v1.1 P0-5 / P0-6 本轮）：`packages/shared` 53 个单测通过；`apps/mobile` 77 个单测通过；`apps/server` 129 个测试通过（115 单测 + 14 个 Postgres 集成测试，本地 PostgreSQL 17.12 + pgvector 0.8.0 实测，`0006`/`0007` 迁移与并发上限锁通过）；全仓 typecheck（含 Web 只读页）通过；`pnpm build` 通过；`expo export --platform ios` Metro 打包成功（792 modules，2.7MB）。
+- 真实 HTTP 冒烟（构建产物 `apps/server/dist/index.js` + PostgreSQL 17.12 + pgvector 0.8.0，本轮）：`/healthz`、`/api/v1/config`（flags 默认关闭 / limits / promptVersion）、验证码登录、人设 GET 默认 / PUT `baseVersion=1` → v2 / 过期 `baseVersion=1` → 409 `CONFLICT` 带 `details.current`、快捷指令首次播种 4 条 / POST / PATCH `baseVersion=1` → v2 / 过期 `baseVersion=1` → 409 / DELETE 204 / 删除后列表 4 条、P1 `/memories` flag 关闭 → 403 `FEATURE_DISABLED` 全部通过。
 - `pnpm build`：服务端 tsup 打包与 Web Next.js 生产构建（含 `/s/[token]`）通过。
 - **既有真实服务端联调冒烟（前序阶段记录，本轮未重跑）**（服务端 `buildApp` + 内存仓储，无需 PostgreSQL；使用移动端 `ServerClient` + Node `fetch`）：
   - 验证码登录 → `GET /quota` → 通用对话 SSE → 上传 TXT（presign / PUT / complete，4 分块）→ 文档问答（真实段落引用 + `GET /documents/:id` 分块定位）→ 研究任务（6 个来源 + 产物）→ 导出 MD（2498 字节）与 PDF（`%PDF-`，100110 字节）→ 额度同步 → 登出后 401 全链路通过。
@@ -164,4 +181,4 @@ apps/mobile/
 6. **附件删除**：服务端暂无删除附件接口；移动端「移除」仅从当前会话文件范围移除，不删除服务端文件对象。
 7. **原生运行时验证**：需在模拟器 / 真机补 AC-A01~A05、B01~B08、C01~C02、C04 的逐条验收，重点确认 Keychain / Keystore、文件选择与分享、原生流式停止与弱网错误提示、游客首聊与 Pro 模拟 / 恢复购买流程。
 8. **样式与可访问性（v1.1 更新）**：已落地主题系统（3 明暗 × 4 主题色 × 3 字号、系统无障碍缩放、启动页固定品牌封面、现有 9 页面逐页迁移）；真机 / 模拟器视觉截图回归与逐控件无障碍标签仍待补；动效仍为最小实现。
-9. **v1.1 个性化页面与入口（下一任务 P0-5）**：个性化 Hub、人设与指令页、外观面板、快捷指令管理 / 输入框浮层、启动页 / 我的页 / 对话页入口、上下文条人设入口、账号级同步与冲突提示、P1 入口占位尚未实现；服务端接口、主题系统、共享契约与本地数据层已就绪。
+9. **v1.1 个性化 P0 已落地（P0-5 / P0-6）**：个性化 Hub、人设与自定义指令页（含任务型智能体保留结构文案）、外观面板（3 明暗 × 4 主题色 × 3 字号，设备本地存储）、快捷指令管理页与输入框浮层（20 条 / 409 冲突提示 / 追加不覆盖不自动发送）、启动页 / 我的页 / 对话页入口、上下文条人设 / 记忆入口、账号级 `version/baseVersion` 同步与 409 冲突提示（保留草稿 / 载入云端版本）、P1「逐步开放」占位页（demo/test flag 开、生产关）均已实现；**无真机 / 模拟器环境，未做真机 UI 交互与截图验收**，DV-15 3×4×3 以可执行矩阵 + 源码静态审计替代截图；真机截图、系统无障碍字号、逐控件无障碍标签与真实设备 Keychain / 文件 / 分享 / IAP 仍待设备与凭据环境。P1 记忆与自建智能体仅保留入口 / 契约 / 表 / flag，完整能力未实现（后续灰度）。

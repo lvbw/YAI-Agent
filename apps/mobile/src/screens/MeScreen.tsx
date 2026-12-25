@@ -6,11 +6,12 @@ import { entitlementExpiryText } from '../core/iap';
 import { dataDestinationShort, dataDestinationText, resolveModel } from '../core/models';
 import { historySyncStatusText } from '../core/sync';
 import { quotaPercent, quotaPlanName, quotaSummaryLabel } from '../core/quota';
+import { appearanceSummary, personaSummary } from '../core/personalization';
 import { radius, spacing, useTheme, useThemedStyles, type ThemeTokens } from '../theme';
 import { Badge, Button, Card, ProgressBar, Screen, SectionLabel } from '../components/ui';
 
 export function MeScreen({ controller }: { controller: AppController }) {
-  const { tokens } = useTheme();
+  const { tokens, appearance } = useTheme();
   const styles = useThemedStyles(createStyles);
   const { state, auth, exporting } = controller;
   const quota = state.quota;
@@ -64,6 +65,30 @@ export function MeScreen({ controller }: { controller: AppController }) {
           )}
         </View>
       </Card>
+
+      <Pressable
+        style={styles.personalizationCard}
+        onPress={() => controller.openPersonalization('hub')}
+        accessibilityRole="button"
+        accessibilityLabel="打开个性化"
+      >
+        <View style={styles.personalizationHead}>
+          <View style={styles.flex}>
+            <Text style={styles.planLabel}>个性化</Text>
+            <Text style={styles.personalizationTitle}>人设、外观与快捷指令</Text>
+          </View>
+          <Text style={styles.rowValue}>管理 ›</Text>
+        </View>
+        <Text style={styles.personalizationLine}>人设：{personaSummary(state.persona)}</Text>
+        <Text style={styles.personalizationLine}>外观：{appearanceSummary(appearance)}（仅本机）</Text>
+        <Text style={styles.personalizationLine}>
+          快捷指令：{state.quickCommands.length} / {controller.personalizationLimits.quickCommands} 条
+          {auth ? ' · 账号级同步' : ' · 仅本机'}
+        </Text>
+        <Text style={styles.personalizationHint}>
+          P1 记忆与自建智能体「逐步开放」占位；正式 App 不提供「重置演示」。
+        </Text>
+      </Pressable>
 
       <Card>
         <View style={styles.planHead}>
@@ -230,6 +255,18 @@ function createStyles(t: ThemeTokens, fs: (n: number) => number) {
   profileTitle: { fontSize: fs(15), fontWeight: '700', color: t.text.primary },
   profileSub: { fontSize: fs(12), color: t.text.tertiary, marginTop: 2, lineHeight: fs(17) },
   profileActions: { flexDirection: 'row', gap: spacing.sm },
+  personalizationCard: {
+    backgroundColor: t.bg.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: t.border.default,
+    padding: spacing.lg,
+    gap: 4,
+  },
+  personalizationHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: 2 },
+  personalizationTitle: { fontSize: fs(15), fontWeight: '700', color: t.text.primary },
+  personalizationLine: { fontSize: fs(12), color: t.text.secondary, lineHeight: fs(18) },
+  personalizationHint: { fontSize: fs(11), color: t.text.tertiary, lineHeight: fs(16), marginTop: 2 },
   planHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   planLabel: { fontSize: fs(11), color: t.text.tertiary },
   planName: { fontSize: fs(18), fontWeight: '700', color: t.text.primary },

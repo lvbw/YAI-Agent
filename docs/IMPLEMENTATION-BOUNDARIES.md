@@ -2,7 +2,7 @@
 
 > 配套文档：[ADR-0001 架构决策](./ADR-0001-architecture.md)、[ADR-0002 v1.1 个性化架构评估](./ADR-0002-personalization-v1.1.md)、[ADR-0002 研究与文档管线](./ADR-0002-research-document-pipeline.md)。  
 > 本文定义模块接口、契约、红线与待办，避免各自按不同设想开工。脚手架已实现的部分会明确标注；未实现部分给出接口与验收口径。  
-> **v1.1（2026-12-25，`feat/v1.1-personalization-p0-core`，代码基线 `60186e8`）**：合并个性化 P0（人设 / 外观 / 快捷指令）与 P1 预留（记忆 / 自建智能体）契约、23 条验收映射与红线；**P0-1 ~ P0-4 已落地**（共享契约、移动端主题系统、提示词编排、服务端迁移 `0006`/`0007` 与 persona / quick-commands / config 接口），**移动端个性化页面与入口（P0-5）留待下一任务**，P1 仅保留表 / flag / 接口占位 / 验收映射（默认关闭，不实现功能）。Phase 2 事实（Postgres / 认证 / 游客 / IAP / 研究文档 / 移动端 9 页面）全部保留。
+> **v1.1（2026-12-25，`feat/v1.1-personalization-p0-mobile`，基于 `feat/v1.1-personalization-p0-core` `5322da7`）**：合并个性化 P0（人设 / 外观 / 快捷指令）与 P1 预留（记忆 / 自建智能体）契约、23 条验收映射与红线；**P0-1 ~ P0-6 已落地**（共享契约、移动端主题系统、提示词编排、服务端迁移 `0006`/`0007` 与 persona / quick-commands / config 接口、移动端个性化 Hub / 人设页 / 外观面板 / 快捷指令管理页与输入框浮层、启动页 / 我的 / 对话入口、账号级同步与 409 冲突提示、P1「逐步开放」占位、DV-15 3×4×3 可执行矩阵回归），P1 仅保留表 / flag / 接口占位 / 验收映射（默认关闭，不实现功能）。Phase 2 事实（Postgres / 认证 / 游客 / IAP / 研究文档 / 移动端页面）全部保留。
 
 ## 0. 一句话边界
 
@@ -27,7 +27,7 @@
 | `apps/server/src/modules/*` | 额度、网关、Agent 运行时、分享；v1.1 增加个性化 / 提示词 / 注册表（P1） | 按接口替换为 Postgres / Redis / 真实管线 | 不接收 `apiKey`；不代理 BYOK；人设不得覆盖安全 / 任务契约 |
 | `apps/server/src/modules/personalization/*`（v1.1 新） | 人设、快捷指令、设置、预置播种、并发限流锁、版本冲突 | 账号级资源统一 `user_id` 归属校验与 `version` | 不存外观；不存 Key；不绕过长度 / 数量限制 |
 | `apps/mobile/src/theme/*`（v1.1 新） | ThemeProvider、token 注入、设备级持久化、状态栏、字号缩放、品牌封面样式 | 首帧前读取外观；启动页固定品牌封面 | 不写服务端；不因主题切换重置会话 / 模型 / 登录 |
-| `apps/mobile/src/personalization/*`（v1.1 预留） | 本地缓存、游客模式、登录同步、草稿 / 失败保留、P1 入口（页面与入口下一任务） | 账号级读缓存 + 写回服务端；外观仅本机 | 不复制 Key；不在本地建不可见记忆 |
+| `apps/mobile/src/core/personalization.ts` / 页面（v1.1 已实现） | 个性化纯逻辑、本地缓存、游客模式、登录同步、409 冲突提示、P1「逐步开放」占位 | 账号级读缓存 + 写回服务端；外观仅本机 | 不复制 Key；不在本地建不可见记忆 |
 | `apps/mobile/src/security/keyStore.ts` | Keychain / Keystore 封装 | 保持按 `modelId` 存取与删除 | 不改用 AsyncStorage / SQLite / 备份；不存外观 |
 | `apps/mobile/src/providers/directClient.ts` | 设备端直连入口 | 注入 `expo/fetch`；请求前调用共享 `assemblePrompt` | 不把请求转发到 YAI 服务端；不跳过人设 / 安全约束 |
 | `apps/web/app/s/[token]/page.tsx` | 只读分享页 | 只读展示、失效提示 | 不加输入框、编辑、登录、订阅 |
@@ -268,7 +268,7 @@ testing 中重复点击：忽略，不重复请求
 - `GET/POST/DELETE /api/v1/memories`、`PATCH/DELETE /api/v1/memories/:id`
 - `GET/POST /api/v1/custom-agents`、`PATCH/DELETE /api/v1/custom-agents/:id`
 
-**同步 / 冲突 / 删除模型**：账号级资源统一 `version` + `updated_at`；客户端提交 `baseVersion`，冲突 409 返回当前值；删除用软删除 tombstone；预置只播种一次；上限在事务内锁行校验；外观无接口、仅设备本地。游客 P0 个性化只存本机（`AppState.persona / quickCommands` + 独立外观键 `yai.mobile.appearance.v1`）；登录后合并策略与个性化页面为下一任务。导出 / 删除覆盖人设、快捷指令、外观，永不含 Key；分享快照白名单不包含人设 / 指令 / 记忆 / 自建提示词。
+**同步 / 冲突 / 删除模型**：账号级资源统一 `version` + `updated_at`；客户端提交 `baseVersion`，冲突 409 返回当前值；删除用软删除 tombstone；预置只播种一次；上限在事务内锁行校验；外观无接口、仅设备本地。游客 P0 个性化只存本机（`AppState.persona / quickCommands` + 独立外观键 `yai.mobile.appearance.v1`）；登录后按 Q7 合并（账号为空且本机有内容 → 采纳本机并回传；账号非空 → 账号权威），冲突 409 提示并保留草稿 / 可载入云端版本；移动端个性化页面与入口已落地。导出 / 删除覆盖人设、快捷指令、外观，永不含 Key；分享快照白名单不包含人设 / 指令 / 记忆 / 自建提示词。
 
 **对话请求与流式事件调整**：`message.started.meta` 与 `messages.meta` 保存同一快照（`personaLabel / memoryCount / customAgentId / promptVersion`），旧消息 `{}` 不改写；`agentId` 注册表放宽（官方 ID 保留、自建 `ca_<uuid>`）在 P1 启用，P0 仅冻结 `AgentRefSchema` 预留。
 
@@ -355,12 +355,12 @@ testing 中重复点击：忽略，不重复请求
 
 | AC | 验收点 | 主要模块 | 当前状态（本分支） | 关键口径 |
 |----|--------|----------|--------------------|----------|
-| D01 | 人设与自定义指令 | shared `personalization` + `prompt`；server persona API + runtime；mobile 人设页 | **部分（P0 核心已实现，移动端页面与入口下一任务）**：契约 / 校验 / 服务端接口与 409 冲突、PromptAssembler 接入服务端与 BYOK、SSE / messages meta、旧消息不改写、研究 ≥5 来源与引用 / 文档拒答冲突回归已通过；人设页 / 上下文条 / 入口 UI 待 P0-5 | 角色 ≤40 / 5 风格 / 指令 ≤500；下一轮生效；研究 / 文档保留引用、拒答与结构；清空 + 默认恢复 |
-| D02 | 外观主题与字号 | shared `theme`；mobile ThemeProvider + 本地存储 | **部分（主题系统已完成，真机截图待设备环境）**：语义 token / 4 主题色 / 3 档字号 × 系统无障碍缩放 / `ThemeProvider` + 设备级持久化 / 首帧前读取 / `app.json automatic` / 启动页固定 `brandCover` / 现有 9 页面与组件全部迁移（无硬编码 hex、字号统一缩放）/ 36 组合对比度矩阵单测通过；外观面板 UI 待 P0-5，真机视觉截图待设备 | 3 明暗 × 4 主题色 × 3 字号；即时、不重启、不丢会话、刷新保持；system 跟随 OS；语义色不被 accent 改变；大字号不截断 |
-| D03 | 快捷指令 | shared 校验；server quick-commands API；mobile 管理与输入框浮层 | **部分（服务端已完成，移动端页面 / 浮层下一任务）**：契约 / 校验 / 预置 4 条只播种一次 / 删除不复活 / 20 条上限事务锁 422 / 归属 404 / `version` 409 / 软删除已通过；本机默认播种 4 条并进入导出；管理页 / 浮层 / 插入输入框待 P0-5 | 增 / 改 / 删（确认）、作用域；≤20 条；只显示当前智能体可用 + 全部；点击插入不自动发送；空标题 / 空内容字段级报错 |
-| D04 | 记忆与偏好（P1） | shared `MemorySelector`；server memories API + 注入；mobile 记忆页 | **P1 预留（首版不实现功能）**：`0007` 建表、`flags.memory` 默认关闭、接口 403 `FEATURE_DISABLED`（开启 501）、共享选择器（≤20 条 / 1200 字）与验收映射保留；完整能力后续灰度 | 默认带开关且初始开启；可查看 / 添加 / 编辑 / 删除 / 清空；关闭不新增、不注入、已有保留（硬门槛）；开启显示「参考 N 条记忆」；完全可见、不训练 |
-| D05 | 用户自建智能体（P1） | shared `AgentRegistry`；server custom-agents API + runtime；mobile 创建 / 编辑页 | **P1 预留（首版不实现功能）**：`0007` 建表（无工具 / 知识库字段）、`flags.customAgents` 默认关闭、接口 403 `FEATURE_DISABLED`（开启 501）、`AgentRefSchema` / 能力硬编码 false 预留；完整能力后续灰度 | 名称 / 头像 5 选 1 / 提示词 / 绑定模型 / 风格继承；≤10；绑定不可用沿用当前模型；无工具 / 知识库（硬门槛）；不复制 Key |
-| D06 | 对现有流程的影响 | mobile 入口 + 全量回归；server 兼容 | **部分（核心 / 服务端已就绪，移动端入口下一任务）**：首启仍不强制个性化、默认 YAI 极速、3 次点击 / 60 秒首聊不变；我的页数据 / 隐私 / 计划卡保留；模型中心接入不变；启动页固定品牌封面；**启动页 / 我的页 / 对话页个性化入口与快捷指令按钮待 P0-5** | 启动页右上「个性化」+ 信任区「设置人设」；我的页摘要卡；对话上下文条人设 / 记忆入口、输入框左侧快捷指令按钮、消息底部人设 / 记忆标记（meta 已落库并在消息渲染显示） |
+| D01 | 人设与自定义指令 | shared `personalization` + `prompt`；server persona API + runtime；mobile 人设页 | **已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）**：契约 / 校验 / 服务端接口与 409 冲突、PromptAssembler 接入服务端与 BYOK、SSE / messages meta、旧消息不改写、研究 ≥5 来源与引用 / 文档拒答冲突回归；移动端人设页（角色 ≤40 / 5 风格 / 指令 ≤500 / 字段级错误 / 填入示例 / 恢复默认 / 保存 / 任务型智能体保留结构文案）、上下文条人设入口、消息底部人设标记、账号级 `baseVersion` 同步与 409 冲突提示（保留草稿 / 载入云端） | 角色 ≤40 / 5 风格 / 指令 ≤500；下一轮生效；研究 / 文档保留引用、拒答与结构；清空 + 默认恢复 |
+| D02 | 外观主题与字号 | shared `theme`；mobile ThemeProvider + 本地存储 + Hub 外观面板 | **已实现（代码 / 单测 / 3×4×3 可执行矩阵回归通过；真机截图待设备环境）**：语义 token / 4 主题色 / 3 档字号 × 系统无障碍缩放 / `ThemeProvider` + 设备级持久化 / 首帧前读取 / `app.json automatic` / 启动页固定 `brandCover` / 现有页面与组件全部迁移（无硬编码 hex、字号统一缩放）/ 外观面板（明暗 / 主题色 / 字号即时切换、设备本地存储）/ 36 组合对比度矩阵与 `visual:matrix` 回归通过；无真机 / 模拟器未做真实截图 | 3 明暗 × 4 主题色 × 3 字号；即时、不重启、不丢会话、刷新保持；system 跟随 OS；语义色不被 accent 改变；大字号不截断 |
+| D03 | 快捷指令 | shared 校验；server quick-commands API；mobile 管理与输入框浮层 | **已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）**：契约 / 校验 / 预置 4 条只播种一次 / 删除不复活 / 20 条上限事务锁 422 / 归属 404 / `version` 409 / 软删除；移动端管理页（新增 / 编辑 / 删除确认 / 作用域 / 20 条上限禁用新增 / 字段级报错 / 重复标题提示 / 409 冲突提示）与输入框浮层（当前智能体可用 + 全部、空输入填入、非空追加到光标或末尾、不覆盖、不自动发送）；本机默认播种 4 条并进入导出 / 删除 | 增 / 改 / 删（确认）、作用域；≤20 条；只显示当前智能体可用 + 全部；点击插入不自动发送；空标题 / 空内容字段级报错 |
+| D04 | 记忆与偏好（P1） | shared `MemorySelector`；server memories API + 注入；mobile 记忆页 | **P1 预留占位（首版不实现功能）**：`0007` 建表、`flags.memory` 默认关闭（demo/test 可 env 开启）、接口 403 `FEATURE_DISABLED`（开启 501）、共享选择器（≤20 条 / 1200 字）与验收映射保留；移动端个性化 Hub / 对话上下文条 / 我的智能体入口显示「P1 · 逐步开放」占位页与 flag 状态，不创建 / 注入记忆；完整能力后续灰度 | 默认带开关且初始开启；可查看 / 添加 / 编辑 / 删除 / 清空；关闭不新增、不注入、已有保留（硬门槛）；开启显示「参考 N 条记忆」；完全可见、不训练 |
+| D05 | 用户自建智能体（P1） | shared `AgentRegistry`；server custom-agents API + runtime；mobile 创建 / 编辑页 | **P1 预留占位（首版不实现功能）**：`0007` 建表（无工具 / 知识库字段）、`flags.customAgents` 默认关闭（demo/test 可 env 开启）、接口 403 `FEATURE_DISABLED`（开启 501）、`AgentRefSchema` / 能力硬编码 false 预留；移动端入口显示「P1 · 逐步开放」占位页与 flag 状态，不提供工具 / 知识库；完整能力后续灰度 | 名称 / 头像 5 选 1 / 提示词 / 绑定模型 / 风格继承；≤10；绑定不可用沿用当前模型；无工具 / 知识库（硬门槛）；不复制 Key |
+| D06 | 对现有流程的影响 | mobile 入口 + 全量回归；server 兼容 | **已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）**：首启仍不强制个性化、默认 YAI 极速、3 次点击 / 60 秒首聊不变；启动页右上「个性化」+ 信任区「设置人设」；我的页个性化摘要卡与数据 / 隐私 / 计划卡保留；对话上下文条人设 / 记忆入口、输入框左侧快捷指令按钮、消息底部人设 / 记忆标记（meta 已落库并在消息渲染显示）；模型中心接入不变；启动页固定品牌封面；正式 App 不提供重置演示 | 启动页右上「个性化」+ 信任区「设置人设」；我的页摘要卡；对话上下文条人设 / 记忆入口、输入框左侧快捷指令按钮、消息底部人设 / 记忆标记（meta 已落库并在消息渲染显示） |
 
 > 上线硬门槛：原 AC-B06「不自动扣费」、AC-B07「明文 Key 不出现」继续作为首版硬门槛；AC-D04「关闭不删已有记忆」、AC-D05「无工具 / 知识库」保留在 v1.1 总验收中，按产品口径 **P1 延后**，P1 上线前必须通过，不阻塞首版 P0 上线。
 > 偏差项与产品最终口径（DV-01 ~ DV-21 / Q-07·Q-17·Q-20·Q-23·Q-24）见 [ADR-0002 §0.1](./ADR-0002-personalization-v1.1.md)。
@@ -383,7 +383,7 @@ testing 中重复点击：忽略，不重复请求
 | 个性化同步与默认值（v1.1 Q7） | 人设 / 快捷指令 / 记忆 / 自建智能体账号级；外观设备级；记忆初始开启、带明显开关；游客可用本机 P0 个性化，P1 需登录 | 产品 / 架构 |
 | 记忆保留期 / 上限 / 合规（v1.1 Q8） | 默认不训练；建议上限 100 条；保留期与删除 SLA 待法务；P1 首发手动 + 显式「记住这条」 | 法务 / 安全 |
 | 记忆在提示词中的优先级（DV-19 / Q-24） | 位于人设 / 指令之后、风格之前；作为参考上下文不覆盖任务契约 | 产品 / 架构 |
-| 游客个性化合并（Q7 / DV-08） | 首版不做游客对话合并；游客 P0 个性化仅本机；登录合并策略与页面下一任务确认 | 产品 / 增长 |
+| 游客个性化合并（Q7 / DV-08） | 首版不做游客对话合并；游客 P0 个性化仅本机；登录时账号为空采纳本机人设 / 模板并回传，账号非空以账号为准；移动端页面已落地 | 产品 / 增长 |
 | 快捷指令插入方式（DV-20） | 空输入填入，非空追加到光标 / 末尾；不自动发送（原型为覆盖） | 设计 / 全栈 |
 | P1 flag 演示方式（DV-16） | 默认关闭（生产关）；demo/test 可通过 `FEATURE_MEMORY` / `FEATURE_CUSTOM_AGENTS` 开启；首版 P1 入口「逐步开放」占位，不交付完整能力 | 产品 / QA |
 | 真实 IAP / 短信邮件（DV-13） | 验收用 mock + devCode；上线前必须接入真实商店 SDK / 凭据与供应商；**mock 不可上线**写进上线门槛 | 商业化 / 账号 |
@@ -413,7 +413,7 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 当前已验证（v1.1 本轮，2026-12-25）：
 
 - `packages/shared`：**53 个单测**通过（原 25 个 + v1.1 `personalization.test.ts` 10 个、`theme.test.ts` 8 个、`prompt.test.ts` 10 个：长度 / 数量上限、预置 4 条、作用域过滤、记忆选择器、人设标签、外观归一化、语义 token / 4 主题色 / 3 档字号、`brandCover` 不变性、3×4×3 = 36 组合对比度矩阵、块顺序 / 版本 / 约束语 / 越权与冲突回归）。
-- `apps/server`：**115 个单测 + 14 个 Postgres 集成测试 = 129 个全部通过**（本地 **PostgreSQL 17.12 + pgvector 1.0.0** 实测；`pnpm db:migrate` 应用 `0001`–`0007` 共 7 个迁移，重复执行幂等；`TEST_DATABASE_URL` 指向 `yai_test` 时 14 个 PG 集成测试全部运行并通过）。
+- `apps/server`：**115 个单测 + 14 个 Postgres 集成测试 = 129 个全部通过**（本地 **PostgreSQL 17.12 + pgvector 0.8.0** 实测；`pnpm db:migrate` 应用 `0001`–`0007` 共 7 个迁移，重复执行幂等；`TEST_DATABASE_URL` 指向 `yai_test` 时 14 个 PG 集成测试全部运行并通过）。
   - v1.1 新增 `personalization.test.ts` 11 个：`/config` 默认 flags 与 env 覆盖、人设 GET/PUT 校验与 `baseVersion` 409 当前值、账号隔离、快捷指令首次播种 4 条 / 删除不复活 / CRUD / 归属 404 / 20 条上限 422 / 冲突 409、P1 接口 403 `FEATURE_DISABLED`（flag 开启 501）、人设写入 system 提示词与 SSE `message.started.meta` / `messages.meta` 落库 / 会话消息 / 旧消息不改写、研究 ≥5 来源与引用 / 文档拒答冲突回归（含上游模式 gateway 捕获 system）。
   - Postgres 集成新增 4 个：`0006`/`0007` 表与 `messages.meta` 列、P1 表无工具 / 知识库列；人设持久化 / 409 / 隔离；快捷指令播种一次 / 删除不复活 / **20 并发创建不超 20 上限**（`SELECT ... FOR UPDATE` 实测成功 17 / 422 3）；人设 prompt meta 落库 `messages.meta` 与 P1 403。
   - 应用路由 14 个：验证码登录 / 刷新轮换 / 登出 / 401 / 403 / 限流 / SSE 顺序与实扣 / 拒收 apiKey / 额度阻断与确认 / 研究真实管线 / 文档上传 + 回答 + 拒答 / 分享鉴权。
@@ -425,12 +425,12 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 - 此前真实 HTTP 冒烟仍保持：`/healthz`、验证码登录 → Bearer `/api/v1/quota`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 创建 / 公开读取 / 非本人 403 / 撤销 410 与 Web `/s/[token]` 渲染；预签名上传 TXT → 文档问答 / 拒答 → 研究产物 MD / PDF 导出。
 - 外部依赖边界：Tavily / SearXNG / OpenAI 兼容 embedding / 上游模型 / **IAP（Apple verifyReceipt / Google subscriptionsv2）** 在无真实凭据情况下均以本地 mock 或本地 HTTP 替身验证协议、错误映射、超时与中止；真实凭据下的厂商兼容性、商店沙箱与生成质量待环境提供后验证。S3 对象存储驱动、扫描件 OCR、固定维度后的向量索引待后续接入。
 - `apps/mobile`（2026-12-25，详见 [MOBILE-APP.md](./MOBILE-APP.md)）：
-  - `tsc --noEmit` 通过；**62 个单测**（原 55 个 + v1.1 `personalization.test.ts` 7 个：新状态默认人设 / 4 条预置、旧 v1.0 状态补齐、归一化过滤与 20 条上限、SSE / BYOK 消息 meta 与旧消息不改写、导出包含人设 / 快捷指令 / 外观 / meta 且不含 Key、云端合并保留 meta、共享 `PromptAssembler` 组装与重置默认）。
+  - `tsc --noEmit` 通过；**77 个单测**（原 55 个 + v1.1 `personalization.test.ts` 16 个：新状态默认人设 / 4 条预置、旧 v1.0 状态补齐、归一化过滤与 20 条上限、SSE / BYOK 消息 meta 与旧消息不改写、导出包含人设 / 快捷指令 / 外观 / meta 且不含 Key、云端合并保留 meta、共享 `PromptAssembler` 组装与重置默认、外观摘要 3×4×3 标签、快捷指令过滤 / 插入不覆盖不自动发送 / 草稿校验 / 本机状态与上限、登录合并策略、409 冲突解析、P1 占位文案、导出与清理覆盖新实体；`serverClient.test.ts` 27 个含 config 公开读取、人设 GET/PUT/baseVersion/409、快捷指令 CRUD/422/严格校验；`visual-matrix.test.ts` 3 个 3×4×3 矩阵回归与源码静态审计）。
   - 主题系统迁移：现有 9 页面 + `ui.tsx` / `sheets.tsx` / `MessageItem.tsx` / `MarkdownText.tsx` / `App.tsx` 已全部使用语义 token 与 `fs()` 字号缩放，源码审计无硬编码 hex 与未缩放 `fontSize`；`app.json` `userInterfaceStyle=automatic`；3×4×3 组合对比度与 `brandCover` 不变性由 shared `theme.test.ts` 覆盖。
-  - `expo export --platform ios --output-dir /tmp/yai-mobile-export`（在 `apps/mobile` 下执行）成功产出 Metro bundle（**787 modules，2.7MB**）。
+  - `expo export --platform ios --output-dir /tmp/yai-mobile-export`（在 `apps/mobile` 下执行）成功产出 Metro bundle（**792 modules，2.7MB**）。
   - 全仓 `TEST_DATABASE_URL=... pnpm check` 通过：shared 53 + mobile 62 + server 129（115 单测 + 14 Postgres 集成）全部通过；全仓 typecheck（含 Web 只读页）通过；`pnpm build`（服务端 tsup + Web Next build）通过。
   - 此前真实服务端客户端联调冒烟与真实 HTTP 冒烟（前序阶段记录，本轮未重跑）：验证码登录 → 额度 → 通用 SSE → TXT 上传 / 索引 / 文档问答 → 研究 → MD / PDF 导出 → 登出后 401；PostgreSQL 下游客 / IAP / 会话 / 分享 19/19。
-  - **环境限制**：本环境无 iOS / Android 模拟器或真机，未做真机 UI 验收；Keychain / Keystore 读写、系统文件选择、系统分享 / 剪贴板、`Linking.openURL`、`expo/fetch` 原生流式中止、Android 局域网明文配置仅通过类型检查 / 打包 / 注入 fetch 单测验证，待真机验收。移动端 IAP 默认为本地模拟购买（`EXPO_PUBLIC_IAP_MODE=mock`），真实商店 SDK / 真机结算未接入；**v1.1 主题系统 3×4×3 仅完成 token / 对比度矩阵自动化回归，真机 / 模拟器截图视觉回归待设备环境**；个性化页面与入口（P0-5）未实现，因此无对应 UI 交互验收；服务端个性化接口与迁移已在本地 PostgreSQL 17.12 + pgvector 1.0.0 实测通过。
+  - **环境限制**：本环境无 iOS / Android 模拟器或真机，未做真机 UI 验收；Keychain / Keystore 读写、系统文件选择、系统分享 / 剪贴板、`Linking.openURL`、`expo/fetch` 原生流式中止、Android 局域网明文配置仅通过类型检查 / 打包 / 注入 fetch 单测验证，待真机验收。移动端 IAP 默认为本地模拟购买（`EXPO_PUBLIC_IAP_MODE=mock`），真实商店 SDK / 真机结算未接入；**v1.1 主题系统 3×4×3 已完成可执行矩阵 / 对比度 / 静态审计回归，真机 / 模拟器截图视觉回归待设备环境**；P0-5 个性化页面与入口已实现并通过 typecheck / 单测 / Metro 打包，真机 UI 交互与截图待验收；服务端个性化接口与迁移已在本地 PostgreSQL 17.12 + pgvector 0.8.0 实测通过。
 
 ## 8. 下一里程碑 Definition of Done（Phase 2）
 
@@ -447,6 +447,8 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 ### 8.4 v1.1 P0 / P1 本轮落地状态（2026-12-25，`feat/v1.1-personalization-p0-core`）
 
 - **已完成（P0-1 ~ P0-4）**：共享契约（personalization / theme / prompt / agents / config + chat meta / 错误码）；移动端主题系统（ThemeProvider / 语义 token / 4 主题色 / 3 档字号 / 设备级持久化 / 首帧前读取 / 启动页 `brandCover` / 现有 9 页面迁移 / 3×4×3 矩阵回归）；提示词编排（服务端通用 / 研究 / 文档 + BYOK 共用 `PromptAssembler`、SSE 与 `messages.meta`、冲突回归）；服务端迁移 `0006`/`0007` + Postgres 仓储 + `/config`、`/personalization/persona`、`/personalization/quick-commands` 接口（播种一次、409、上限事务锁、归属 404）；移动端导出 / 删除覆盖人设 / 快捷指令 / 外观；本地 PG17 + pgvector 迁移与 14 个集成测试通过。
-- **下一任务（P0-5）**：移动端个性化 Hub / 人设页 / 外观面板 / 快捷指令管理页与浮层、启动页 / 我的页 / 对话页入口、上下文条人设入口、账号级同步与冲突提示、P1 入口「逐步开放」占位；真机 / 模拟器 UI 与 3×4×3 截图视觉回归。
-- **P1（保留，不实现功能）**：`0007` 表、`GET /api/v1/config` flags（默认关闭，env 可开）、P1 路由占位（403 `FEATURE_DISABLED` / 开启 501 `NOT_IMPLEMENTED`）、AC-D04/D05 验收映射；完整记忆与自建智能体按 flag 后续灰度，P1 上线前必须通过 D04「关闭不删已有记忆」与 D05「无工具 / 知识库」硬门槛。
+- **本轮已完成（P0-5 / P0-6，`feat/v1.1-personalization-p0-mobile`，基于 `5322da7`）**：移动端个性化 Hub、人设与自定义指令页（任务型智能体保留结构文案）、外观面板（3 明暗 × 4 主题色 × 3 字号，设备本地 `yai.mobile.appearance.v1`）、快捷指令管理页与输入框浮层（20 条 / 标题 20 / 内容 500、409 冲突提示、追加不覆盖、不自动发送）、启动页右上「个性化」+ 信任区「设置人设」、我的页个性化摘要卡、对话上下文条人设 / 记忆入口与输入框左侧快捷指令按钮、账号级人设 / 快捷指令 `version/baseVersion` 同步与 409 冲突提示（保留草稿 / 载入云端版本）、游客本机模式与登录合并、P1「逐步开放」占位页（demo/test flag 开、生产关，不交付功能）。
+- **本轮验证**：`pnpm check` 全仓通过（shared 53 + mobile 77 + server 129，其中本地 PostgreSQL 17.12 + pgvector 0.8.0 实测 14 个 Postgres 集成测试全部通过）；`pnpm build`（服务端 tsup + Web Next build）通过；`expo export --platform ios` 成功（792 modules / 2.7MB）；`pnpm --filter @yai/mobile visual:matrix` 通过（3 项：36 组合 × 浅/深系统回退 72 行对比度 / 字号 / 品牌封面不变性、语义色不被主题色改变、源码无硬编码 hex 与未缩放 fontSize）；`pnpm db:migrate` 对 `yai_test` 重复执行幂等（applied=0 / skipped=7）；真实 HTTP 冒烟（构建产物 + PostgreSQL）覆盖 `/healthz`、`/api/v1/config`、验证码登录、人设 GET / PUT / 过期 `baseVersion` 409、快捷指令首次播种 4 条 / POST / PATCH / 过期 `baseVersion` 409 / DELETE / 删除后列表 4 条、P1 `/memories` flag 关闭 403 `FEATURE_DISABLED`。
+- **环境限制**：本环境无 iOS / Android 模拟器或真机，**未做真机 / 模拟器 UI 交互与截图验收**；DV-15 以可执行矩阵 + 源码静态审计替代截图（如实记录），真机截图、系统无障碍字号、Keychain / 文件选择 / 分享 / IAP 真实商店等仍待设备与凭据环境。
+- **P1（保留，不实现功能）**：`0007` 表、`GET /api/v1/config` flags（默认关闭，env 可开）、P1 路由占位（403 `FEATURE_DISABLED` / 开启 501 `NOT_IMPLEMENTED`）、AC-D04/D05 验收映射、移动端「逐步开放」占位页；完整记忆与自建智能体按 flag 后续灰度，P1 上线前必须通过 D04「关闭不删已有记忆」与 D05「无工具 / 知识库」硬门槛。
 - **上线前门槛（DV-13）**：当前 IAP / 验证码验收使用 mock + devCode；**mock 不可上线**，上线前必须接入真实商店 SDK / 凭据与短信 / 邮件供应商。
