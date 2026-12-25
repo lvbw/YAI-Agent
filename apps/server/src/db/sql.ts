@@ -28,8 +28,8 @@ export async function withTransaction<T>(pool: Pool, fn: (client: PoolClient) =>
 }
 
 /**
- * 当前身份仍是 x-user-id 占位，首次出现时创建占位用户以满足外键完整性。
- * 登录接入后由账号模块创建真实用户，此处 ON CONFLICT 保持幂等。
+ * 保证用户行存在以满足外键完整性（幂等）。
+ * 登录流程由 AuthService 按手机号 / 邮箱创建真实用户，此处仅作兜底。
  */
 export async function ensureUserRow(db: DbClient, userId: string): Promise<void> {
   await query(db, `INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`, [userId]);

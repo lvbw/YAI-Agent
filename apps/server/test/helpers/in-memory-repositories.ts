@@ -3,6 +3,8 @@ import type { Source, TaskStep, Usage } from '@yai/shared';
 import type {
   ArtifactRecord,
   AttachmentRecord,
+  AuthCodeRecord,
+  AuthSessionRecord,
   DocumentChunkRecord,
   DocumentChunkSearchResult,
   JsonObject,
@@ -28,6 +30,8 @@ export function createInMemoryRepositories(): Repositories {
   const ledger: QuotaLedgerRecord[] = [];
   const shares = new Map<string, ShareRecord>();
   const subscriptions = new Map<string, SubscriptionRecord>();
+  const authCodes = new Map<string, AuthCodeRecord>();
+  const authSessions = new Map<string, AuthSessionRecord>();
 
   const now = () => new Date();
 
@@ -138,6 +142,36 @@ export function createInMemoryRepositories(): Repositories {
       async findById(id) {
         const found = users.get(id);
         return found ? { ...found } : null;
+      },
+      async findByPhone(phone) {
+        for (const user of users.values()) {
+          if (user.phone === phone) return { ...user };
+        }
+        return null;
+      },
+      async findByEmail(email) {
+        for (const user of users.values()) {
+          if (user.email === email) return { ...user };
+        }
+        return null;
+      },
+      async getOrCreateByIdentity(input) {
+        for (const user of users.values()) {
+          if (input.channel === 'phone' ? user.phone === input.target : user.email === input.target) {
+            return { ...user };
+          }
+        }
+        const timestamp = now();
+        const created: UserRecord = {
+          id: input.id,
+          phone: input.channel === 'phone' ? input.target : null,
+          email: input.channel === 'email' ? input.target : null,
+          plan: 'free',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        users.set(created.id, created);
+        return { ...created };
       },
       async setPlan(id, plan) {
         const found = users.get(id);
@@ -413,6 +447,97 @@ export function createInMemoryRepositories(): Repositories {
         if (options.plan) found.plan = options.plan;
         found.updatedAt = now();
         return { ...found };
+      },
+    },
+    auth: {
+      async createCode(input) {
+        const timestamp = now();
+        for (const code of authCodes.values()) {
+          if (code.channel === input.channel && code.target === input.target && !code.consumedAt) {
+            code.consumedAt = timestamp;
+          }
+        }
+        const record: AuthCodeRecord = {
+          id: randomUUID(),
+          channel: input.channel,
+          target: input.target,
+          codeHash: input.codeHash,
+          expiresAt: new Date(input.expiresAt),
+          consumedAt: null,
+          attempts: 0,
+          createdAt: timestamp,
+        };
+        authCodes.set(record.id, record);
+        return { ...record };
+      },
+      async findActiveCode(input) {
+        const found = [...authCodes.values()]
+          .filter(
+            (code) =>
+              code.channel === input.channel &&
+              code.target === input.target &&
+              !code.consumedAt &&
+              code.expiresAt.getTime() > input.now.getTime(),
+          )
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+        return found ? { ...found } : null;
+      },
+      async incrementCodeAttempts(id) {
+        const found = authCodes.get(id);
+        if (!found) return null;
+        found.attempts += 1;
+        return { ...found };
+      },
+      async consumeCode(id, consumedAt) {
+        const found = authCodes.get(id);
+        if (!found || found.consumedAt) return false;
+        found.consumedAt = consumedAt;
+        return true;
+      },
+      async createSession(input) {
+        const timestamp = now();
+        const record: AuthSessionRecord = {
+          id: randomUUID(),
+          userId: input.userId,
+          tokenHash: input.tokenHash,
+          refreshTokenHash: input.refreshTokenHash,
+          expiresAt: new Date(input.expiresAt),
+          refreshExpiresAt: new Date(input.refreshExpiresAt),
+          revokedAt: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        authSessions.set(record.id, record);
+        return { ...record };
+      },
+      async findByTokenHash(tokenHash) {
+        for (const session of authSessions.values()) {
+          if (session.tokenHash === tokenHash) return { ...session };
+        }
+        return null;
+      },
+      async findByRefreshTokenHash(refreshTokenHash) {
+        for (const session of authSessions.values()) {
+          if (session.refreshTokenHash === refreshTokenHash) return { ...session };
+        }
+        return null;
+      },
+      async rotateSession(id, input, updatedAt) {
+        const found = authSessions.get(id);
+        if (!found || found.revokedAt) return null;
+        found.tokenHash = input.tokenHash;
+        found.refreshTokenHash = input.refreshTokenHash;
+        found.expiresAt = new Date(input.expiresAt);
+        found.refreshExpiresAt = new Date(input.refreshExpiresAt);
+        found.updatedAt = updatedAt;
+        return { ...found };
+      },
+      async revokeSession(id, revokedAt) {
+        const found = authSessions.get(id);
+        if (!found) return false;
+        if (!found.revokedAt) found.revokedAt = revokedAt;
+        found.updatedAt = now();
+        return true;
       },
     },
   };

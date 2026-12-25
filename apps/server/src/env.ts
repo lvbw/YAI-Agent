@@ -25,6 +25,17 @@ const EnvSchema = z.object({
   /** Mock 流式输出间隔（毫秒），测试中设为 0 */
   MOCK_DELAY_MS: z.coerce.number().int().nonnegative().default(12),
 
+  /** 验证码登录：HMAC 密钥（生产环境必填）、有效期、发送冷却与限流 */
+  AUTH_CODE_SECRET: z.string().default('dev-insecure-auth-code-secret'),
+  AUTH_CODE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+  AUTH_CODE_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().nonnegative().default(60),
+  AUTH_CODE_MAX_PER_HOUR: z.coerce.number().int().positive().default(5),
+  AUTH_CODE_MAX_PER_IP_PER_HOUR: z.coerce.number().int().positive().default(20),
+  AUTH_CODE_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  AUTH_VERIFY_MAX_PER_IP: z.coerce.number().int().positive().default(20),
+  AUTH_ACCESS_TTL_SECONDS: z.coerce.number().int().positive().default(7200),
+  AUTH_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(2_592_000),
+
   /** Postgres 连接串；服务端启动（未注入仓储时）必填，见 .env.example */
   DATABASE_URL: z.string().default(''),
   DATABASE_SSL: z.enum(['disable', 'require']).default('disable'),
@@ -43,6 +54,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     if (missing.length > 0) {
       throw new Error(`YAI_MODEL_MODE=upstream 缺少环境变量: ${missing.join(', ')}`);
     }
+  }
+  if (env.NODE_ENV === 'production' && !source.AUTH_CODE_SECRET) {
+    throw new Error('生产环境必须设置 AUTH_CODE_SECRET（用于验证码 HMAC 摘要）');
   }
   return env;
 }

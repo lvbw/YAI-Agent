@@ -44,33 +44,48 @@
 }
 ```
 
-- 身份（脚手架占位）：`x-user-id` 请求头，缺省 `dev-user`。**上线前必须替换为验证后的登录会话，禁止信任客户端自报 id**（见 `apps/server/src/lib/user.ts`）。
+- 身份与会话（Phase 2 登录与会话已替换 `x-user-id` 占位）：受保护接口使用 `Authorization: Bearer <accessToken>`，令牌来自验证码登录；**不再接受 `x-user-id` 等客户端自报身份**（见 `apps/server/src/lib/user.ts`）。
+  - `401 UNAUTHORIZED`：未登录、令牌缺失 / 格式错误 / 未知 / 过期 / 已登出 / 已轮换；
+  - `403 FORBIDDEN`：已登录但无权操作该资源（如撤销他人分享）；
+  - `400 AUTH_CODE_INVALID`：验证码错误、过期、已使用或尝试次数用尽；
+  - `429 RATE_LIMITED`：验证码发送 / 校验触发防刷限流，响应附 `Retry-After` 头与 `error.details.retryAfterSeconds`。
 
-### 2.2 已实现接口（脚手架）
+### 2.2 已实现接口
 
 | 方法 | 路径 | 鉴权 | 请求 | 响应 | 说明 |
 |------|------|------|------|------|------|
 | GET | `/healthz` | 无 | — | `{ ok, name, version, modelMode, time }` | 存活 / 就绪检查 |
 | GET | `/api/v1/models/builtin` | 无 | — | `{ models: BuiltinModel[] }` | 只暴露 YAI 极速 / 深度，不含上游厂商与模型名 |
 | GET | `/api/v1/agents` | 无 | — | `{ agents, p1Agents }` | P0 三个 + P1 写作（仅展示禁用态） |
-| GET | `/api/v1/quota` | 占位 | — | `QuotaSummary` | `total / used / remaining / state(ok\|low\|exhausted)` |
-| POST | `/api/v1/chat/stream` | 占位 | `BuiltinChatRequest`（strict） | `text/event-stream`；发送前错误返回 JSON 402/400 | 内置模型专用；**请求体含 `apiKey` 等额外字段直接 400** |
-| POST | `/api/v1/shares` | 无（TODO 登录 + 归属校验） | `CreateShareRequest`（strict 白名单） | 201 `{ token, url, createdAt }` | 快照不含 Key；token 256-bit |
+| POST | `/api/v1/auth/code` | 无 | `AuthCodeRequest`（strict：`channel`, `target`） | `AuthCodeResponse`（`ok, expiresInSeconds, resendAfterSeconds, devCode?`）；400 / 429 | 发放 6 位验证码；同一身份只保留最新一条有效 |
+| POST | `/api/v1/auth/verify` | 无 | `AuthVerifyRequest`（strict：`channel`, `target`, `code`） | `AuthSessionResponse`（`token, tokenType, expiresAt, refreshToken, refreshExpiresAt, user`）；400 / 429 | 校验验证码并创建 / 复用用户、签发会话 |
+| POST | `/api/v1/auth/refresh` | 无（凭 refresh token） | `AuthRefreshRequest`（strict：`refreshToken`） | `AuthSessionResponse`；401 | 轮换 access + refresh 令牌，旧令牌立即失效 |
+| POST | `/api/v1/auth/logout` | Bearer | — | 204；401 | 撤销当前会话，access 与 refresh 同时失效 |
+| GET | `/api/v1/quota` | Bearer | — | `QuotaSummary` | `total / used / remaining / state(ok\|low\|exhausted)` |
+| POST | `/api/v1/chat/stream` | Bearer | `BuiltinChatRequest`（strict） | `text/event-stream`；发送前错误返回 JSON 401/402/400 | 内置模型专用；**请求体含 `apiKey` 等额外字段直接 400** |
+| POST | `/api/v1/shares` | Bearer | `CreateShareRequest`（strict 白名单） | 201 `{ token, url, createdAt }`；401 | 快照不含 Key；token 256-bit；归属当前登录用户 |
 | GET | `/api/v1/shares/:token` | 无（公开只读） | — | `ShareSnapshot`；404 / 410 | 410 = 已撤销 / 失效 |
-| DELETE | `/api/v1/shares/:token` | 无（TODO 登录 + 归属校验） | — | 204 | 撤销后 GET 返回 410 |
+| DELETE | `/api/v1/shares/:token` | Bearer + 归属 | — | 204；401 / 403 / 404 | 仅创建者可撤销；非本人 403；不存在 404；重复撤销幂等 |
 
 > **数据层现状（Phase 2 第 1 步已完成 Postgres 部分，2026-12-25）**：额度、额度账本、分享、会话、消息、产物、附件、文档块、用户与订阅均已落 Postgres（建表脚本 `apps/server/migrations/0001_init.sql`，仓储接口 `apps/server/src/db/repositories/types.ts`，实现 `apps/server/src/db/repositories/postgres/*`）。
 > - 服务端启动时未注入仓储则按 `DATABASE_URL` 创建连接池；缺少 `DATABASE_URL` 会直接报错。迁移命令：`pnpm db:migrate`。
-> - 会话与消息：`POST /api/v1/chat/stream` 在发送前校验额度后写入会话 / 用户消息（`regenerateOf` 不重复插入用户消息），完成后写入 assistant 消息（含模型标注、步骤、来源、产物引用、用量、结束原因）；`x-user-id` 仍为占位身份，首次出现时自动创建占位用户。
+> - 会话与消息：`POST /api/v1/chat/stream` 在发送前校验额度后写入会话 / 用户消息（`regenerateOf` 不重复插入用户消息），完成后写入 assistant 消息（含模型标注、步骤、来源、产物引用、用量、结束原因）；用户来自已校验的登录会话。
 > - 额度账本：`quota_ledger.delta` 表示「已用点数 used」的增量；`estimate`（发送前预估，delta 0）、`charge`（完成实扣）、`stop`（停止按已产生内容扣）、`failure`（失败 0 扣）、`adjust`（套餐调整）均可审计；实扣在事务内加行锁并封顶剩余额度，绝不出现负数。
-> - 分享：`shares` 记录 `user_id`（来自 `x-user-id` 占位，归属鉴权仍按 TODO 处理）、`snapshot_json` 白名单快照、`revoked_at`、`expires_at`；撤销或过期返回 410。
-> - 依赖：PostgreSQL 16+ 与 `pgvector` 扩展（`document_chunks.embedding`）。Redis / 对象存储 / 登录 / 会话列表接口仍待后续步骤实现。
+> - 分享：`shares` 记录 `user_id`（登录用户）、`snapshot_json` 白名单快照、`revoked_at`、`expires_at`；创建 / 撤销需登录并校验归属；撤销或过期返回 410。
+> - 依赖：PostgreSQL 16+ 与 `pgvector` 扩展（`document_chunks.embedding`）。Redis / 对象存储 / 会话列表接口仍待后续步骤实现。
+
+> **认证与会话（Phase 2 第 2 项部分完成，2026-12-25）**：建表脚本 `apps/server/migrations/0002_auth.sql`，契约 `packages/shared/src/auth.ts`，服务 `apps/server/src/modules/auth/auth.service.ts`，路由 `apps/server/src/routes/auth.ts`。
+> - 验证码：6 位数字，默认 5 分钟有效（`AUTH_CODE_TTL_SECONDS`）；只存 HMAC-SHA256 摘要（密钥 `AUTH_CODE_SECRET`），不落明文；手机号去首尾空白、邮箱统一小写；同一身份重新发送时旧码作废；校验成功后消费，已消费 / 过期不可复用。
+> - 会话令牌：access token（256-bit 随机，默认 2 小时）与 refresh token（256-bit 随机，默认 30 天）只存 SHA-256 摘要；`refresh` 同时轮换两枚令牌（旧 access / refresh 立即失效）；`logout` 写 `revoked_at`，两枚令牌同时失效。
+> - 用户：首次验证按 phone / email 幂等创建（`usr_<uuid>`，写入 `users.phone/email`），重复登录复用同一用户；手机号与邮箱账号合并仍按 ADR 为 TBD。
+> - 防刷 / 限流（进程内滑动窗口最小实现）：发送冷却 60s、每身份 5 次/小时、每 IP 20 次/小时；单条验证码最多 5 次错误尝试（用尽作废）；校验每 IP 20 次/15 分钟。触发时返回 429 + `Retry-After`。
+> - 验证码发送通道：当前未接入短信 / 邮件供应商，默认 noop；非生产环境在 `/auth/code` 响应返回 `devCode` 便于联调，生产环境不返回 `devCode` 且启动时要求显式设置 `AUTH_CODE_SECRET`。
+> - 已知取舍 / 遗留：限流与冷却为单实例内存计数（重启清零，多实例需换 Redis）；IP 取 Fastify `request.ip`（未信任 `X-Forwarded-For`，生产在反向代理后需配置代理信任）；过期验证码 / 会话暂无后台清理任务；未实现「游客 1 次内置对话」，未登录访问受保护接口统一 401。
 
 ### 2.3 待实现接口（Phase 2，按此约定扩展）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | `/api/v1/auth/code`、`/auth/verify`、`/auth/refresh`、`/auth/logout` | 手机号 / 邮箱验证码；返回会话 token；替换 `x-user-id` |
 | GET/POST/PATCH/DELETE | `/api/v1/sessions`、`/sessions/:id`、`/sessions/:id/messages` | 会话云同步；每智能体独立会话；消息含模型标签、步骤、来源、产物、用量 |
 | POST | `/api/v1/uploads/presign`、`/uploads/:id/complete` | 附件上传（PDF / Word / TXT ≤20MB）；状态 `indexing / ready / failed` |
 | GET | `/api/v1/documents`、`/documents/:id` | 文档助手文件范围（当前文件 + 会话附件） |
@@ -169,7 +184,7 @@ testing 中重复点击：忽略，不重复请求
 - [ ] 不自动回退内置、不自动扣费；切换内置需显式确认。
 - [ ] 上下文条始终显示数据去向（YAI 云 / 服务商域名 / 本机）；默认不用于训练。
 - [ ] 研究与文档引用必须来自真实检索 / 文件分块；无依据拒答；抓取网页视为不可信输入。
-- [ ] 分享：256-bit 随机 token、公开只读、可撤销（410）、`robots noindex`；分享创建 / 撤销接口上线前加登录与归属校验。
+- [ ] 分享：256-bit 随机 token、公开只读、可撤销（410）、`robots noindex`；分享创建 / 撤销已加登录（401）与归属校验（403）。
 - [ ] 生产环境 `CORS_ORIGINS` 不得为 `*`；`YAI_CLOUD_API_KEY` 只由环境注入。
 
 ## 5. 17 条验收标准 → 模块 / 当前状态
@@ -194,7 +209,7 @@ testing 中重复点击：忽略，不重复请求
 | C01 | 智能体切换：三个 P0 可切、独立会话、模型全局、研究默认联网、文档带文件、写作禁用、生成中禁止 | shared agents；server runtime；mobile | 部分：目录与 Mock 事件已实现；移动端独立会话与切换约束待做 |
 | C02 | 数据与隐私：上下文条显示去向、导出（不含 Key）、删除全部本地数据、默认不训练 | mobile；server；docs | 待实现（契约与日志脱敏已就位） |
 | C03 | 分享与只读页：只读链接 / 图片、隐藏敏感、不可编辑、撤销失效 | server shares；web `/s/[token]` | 已实现（创建 / 读取 / 撤销 / 只读页；图片分享与隐藏附件开关待做） |
-| C04 | 游客 / 登录 / Pro：游客 1 次内置对话、触发登录、IAP 权益、恢复购买、BYOK 仍免费 | auth；subscriptions；quota | 待实现（`x-user-id` 占位；quota `plan` 字段已预留） |
+| C04 | 游客 / 登录 / Pro：游客 1 次内置对话、触发登录、IAP 权益、恢复购买、BYOK 仍免费 | auth；subscriptions；quota | 部分：验证码登录 / 刷新 / 登出、Bearer 鉴权与 401/403 已实现（单测 + Postgres 集成）；游客 1 次内置对话、IAP 与移动端登录 UI 待做 |
 
 ## 6. 待定项与默认推进
 
@@ -210,7 +225,7 @@ testing 中重复点击：忽略，不重复请求
 | Android 局域网明文 | 仅允许私有网段，上线前用 network security config 限定 | 移动端 / 上线 |
 | PDF 导出 | 服务端生成，与 Markdown 同源 | 全栈 |
 | 嵌入模型 / 检索参数 | 文档管线设计时确定（pgvector） | 架构 / 全栈 |
-| 认证与 IAP 供应商 | 手机号 / 邮箱验证码 + 应用商店 IAP | 账号 / 商业化 |
+| 认证与 IAP 供应商 | 验证码登录 / 会话已实现；短信 / 邮件发送供应商待接入（非生产 `devCode`）；IAP 应用商店收据校验 | 账号 / 商业化 |
 
 ## 7. 本地开发与验证
 
@@ -233,14 +248,14 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 
 当前已验证：
 
-- `packages/shared`：14 个单测（校验、连接测试、OpenAI / Anthropic 流式、401、停止、超时、网络错误）。
-- `apps/server`：10 个单测（SSE 顺序与实扣、拒收 apiKey、额度阻断 / 确认、研究 / 文档 Mock 事件、会话 / 消息 / 账本写入、分享创建 / 读取 / 撤销、上游网关映射）。
-- `apps/server` Postgres 集成测试（6 个）：迁移幂等、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享持久化 / 撤销 / 过期、会话 / 消息 / 附件 / 文档块（pgvector 检索）/ 产物 / 订阅、真实 Postgres 端到端 SSE 与跨进程分享读取。
-- 真实 HTTP 冒烟：`/healthz`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 与 Web `/s/[token]` 渲染。
+- `packages/shared`：17 个单测（BYOK 校验 / 连接测试 / 两条流式协议 / 停止 / 超时 / 错误映射 14 个；认证契约 strict 校验 3 个）。
+- `apps/server`：24 个单测（应用路由 14 个：验证码登录 / 刷新轮换 / 登出 / 401 / 403 / 限流 / SSE 顺序与实扣 / 拒收 apiKey / 额度阻断与确认 / 研究 / 文档 Mock / 分享鉴权；`AuthService` 8 个：冷却 / 过期 / 尝试次数 / 每身份与每 IP 限流 / 刷新与登出；上游网关映射 2 个）。
+- `apps/server` Postgres 集成测试（7 个）：迁移幂等（含 0002_auth）、认证持久化（验证码摘要、会话、刷新轮换、登出、过期）、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享归属 / 403 / 撤销 / 过期、会话 / 消息 / 附件 / 文档块（pgvector 检索）/ 产物 / 订阅、真实 Postgres 端到端 Bearer 鉴权 SSE 与跨进程分享创建 / 归属撤销。
+- 真实 HTTP 冒烟：`/healthz`、验证码登录 → Bearer 调用 `/api/v1/quota`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 创建 / 公开读取 / 非本人 403 / 撤销 410 与 Web `/s/[token]` 渲染。
 
 ## 8. 下一里程碑 Definition of Done（Phase 2）
 
-> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。其余项未开始。
+> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403 已完成（防刷限流暂为进程内实现）；「游客 1 次内置对话」仍待做。
 
 1. Postgres 仓储替换内存实现（会话、消息、额度账本、分享、附件、文档块）；Redis 限流 / 任务队列。
 2. 登录（验证码）替换 `x-user-id`；分享创建 / 撤销加鉴权与归属校验；游客限制。
