@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isLocalEndpoint } from '@yai/shared';
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -13,6 +14,13 @@ const EnvSchema = z.object({
   YAI_CLOUD_API_KEY: z.string().default(''),
   YAI_CLOUD_MODEL_FAST: z.string().default(''),
   YAI_CLOUD_MODEL_DEEP: z.string().default(''),
+
+  /** 上游网关：首包超时、流式空闲超时、失败重试（仅 YAI_MODEL_MODE=upstream 生效） */
+  YAI_UPSTREAM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(15_000),
+  YAI_UPSTREAM_STREAM_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().max(600_000).default(60_000),
+  YAI_UPSTREAM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  YAI_UPSTREAM_RETRY_BASE_DELAY_MS: z.coerce.number().int().nonnegative().max(10_000).default(300),
+  YAI_UPSTREAM_RETRY_MAX_DELAY_MS: z.coerce.number().int().nonnegative().max(30_000).default(5_000),
 
   /** token → 额度点换算（测试值，最终由商业化配置决定） */
   YAI_POINTS_PER_1K_FAST: z.coerce.number().nonnegative().default(0.5),
@@ -50,13 +58,37 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const env = EnvSchema.parse(source);
   if (env.YAI_MODEL_MODE === 'upstream') {
     const required = ['YAI_CLOUD_BASE_URL', 'YAI_CLOUD_API_KEY', 'YAI_CLOUD_MODEL_FAST', 'YAI_CLOUD_MODEL_DEEP'] as const;
-    const missing = required.filter((key) => !source[key]);
+    const missing = required.filter((key) => !(source[key] ?? '').trim());
     if (missing.length > 0) {
       throw new Error(`YAI_MODEL_MODE=upstream 缺少环境变量: ${missing.join(', ')}`);
     }
+    validateCloudBaseUrl(env.YAI_CLOUD_BASE_URL, env.NODE_ENV);
   }
   if (env.NODE_ENV === 'production' && !source.AUTH_CODE_SECRET) {
     throw new Error('生产环境必须设置 AUTH_CODE_SECRET（用于验证码 HMAC 摘要）');
   }
   return env;
+}
+
+function validateCloudBaseUrl(raw: string, nodeEnv: Env['NODE_ENV']): void {
+  const value = raw.trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('YAI_CLOUD_BASE_URL 必须是合法的 http(s) URL');
+  }
+  if (url.username || url.password) {
+    throw new Error('YAI_CLOUD_BASE_URL 不能包含用户名或密码');
+  }
+  if (url.protocol === 'https:') return;
+  if (url.protocol !== 'http:') {
+    throw new Error('YAI_CLOUD_BASE_URL 仅支持 http(s) 协议');
+  }
+  if (nodeEnv === 'production') {
+    throw new Error('生产环境 YAI_CLOUD_BASE_URL 必须使用 https://');
+  }
+  if (!isLocalEndpoint(value)) {
+    throw new Error('非本地上游 YAI_CLOUD_BASE_URL 必须使用 https://（仅本地 mock upstream 允许 http://）');
+  }
 }

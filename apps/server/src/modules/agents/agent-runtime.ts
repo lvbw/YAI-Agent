@@ -8,7 +8,7 @@ import {
   type ErrorAction,
   type TaskStep,
 } from '@yai/shared';
-import { AppError, isAbortError } from '../../lib/errors';
+import { AppError, getAbortQuota, isAbortError } from '../../lib/errors';
 import { sleep } from '../../lib/sse';
 import type { ModelGateway } from '../models/model-gateway';
 import {
@@ -125,14 +125,20 @@ export class AgentRuntime {
       };
     } catch (error) {
       if (isAbortError(error) || ctx.signal.aborted) {
-        // 停止：保留已生成内容，按已产生内容扣 1 点（真实实现按实际 token 结算）
-        return { finishReason: 'stopped', quotaCharged: emitted ? 1 : 0 };
+        // 停止：保留已生成内容；上游已收到 usage 时按已用 token 结算，无 usage 时按 1 点
+        const partialQuota = getAbortQuota(error);
+        return { finishReason: 'stopped', quotaCharged: emitted ? (partialQuota ?? 1) : 0 };
       }
       if (error instanceof AppError) {
         return {
           finishReason: 'error',
           quotaCharged: 0,
-          error: { code: error.code, message: error.message, retryable: true, actions: ['retry', 'use_own_model'] },
+          error: {
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable ?? true,
+            actions: ['retry', 'use_own_model'],
+          },
         };
       }
       return {

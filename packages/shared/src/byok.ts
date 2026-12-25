@@ -367,10 +367,14 @@ function buildAnthropicMessages(messages: ByokChatMessage[]): {
   return { ...(system ? { system } : {}), messages: merged };
 }
 
-/** 流式解析 SSE：按空行切分事件块，兼容 \r\n 与多行 data。 */
+/**
+ * 流式解析 SSE：按空行切分事件块，兼容 \r\n 与多行 data。
+ * `onActivity` 在每次收到网络分块时触发（含注释心跳），供调用方刷新空闲超时。
+ */
 export async function consumeSseStream(
   body: ReadableStream<Uint8Array>,
   onData: (data: string, event: string | undefined) => void,
+  onActivity?: () => void,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -393,6 +397,7 @@ export async function consumeSseStream(
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      onActivity?.();
       let boundary = buffer.indexOf('\n\n');
       while (boundary !== -1) {
         processBlock(buffer.slice(0, boundary));

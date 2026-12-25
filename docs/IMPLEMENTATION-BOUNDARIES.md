@@ -124,6 +124,32 @@
 
 - 客户端停止 = abort HTTP 请求；服务端监听连接关闭并中止运行时，已生成内容由客户端保留，标注「已停止生成」；服务端按已产生内容实扣（Mock 至少产生过 delta 扣 1 点；上游按已用 token 结算，无 usage 时按 1 点）。
 - 失败不扣额度；不自动回退内置；不自动切换模型。
+
+### 2.4.1 内置模型上游网关（服务端）
+
+实现见 `apps/server/src/modules/models/upstream-gateway.ts`，由 `createGateway` 按 `YAI_MODEL_MODE` 选择；`mock` 模式保持零外部依赖、不调用上游。
+
+配置（`apps/server/src/env.ts`）：
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `YAI_MODEL_MODE` | `mock` | `upstream` 时启用真实上游；以下 `YAI_CLOUD_*` 任一缺失 / 空白启动失败 |
+| `YAI_CLOUD_BASE_URL` | — | OpenAI 兼容网关根地址（不含 `/chat/completions`）；非本地必须 `https://`，生产环境一律 `https://`，禁止 URL 内嵌凭证；非生产本地 mock 可用 `http://127.0.0.1` / `http://localhost` |
+| `YAI_CLOUD_API_KEY` | — | 仅服务端持有，只进入 `Authorization: Bearer`，不落日志 / 错误信息 / SSE 响应 |
+| `YAI_CLOUD_MODEL_FAST` / `YAI_CLOUD_MODEL_DEEP` | — | 映射 `builtin-fast` / `builtin-deep`，对客户端永不暴露上游模型名 |
+| `YAI_UPSTREAM_TIMEOUT_MS` | `15000` | 建立连接并拿到响应头的超时（毫秒） |
+| `YAI_UPSTREAM_STREAM_IDLE_TIMEOUT_MS` | `60000` | 流式阶段相邻网络分块（含注释心跳）最大间隔（毫秒） |
+| `YAI_UPSTREAM_MAX_RETRIES` | `2` | 首个 delta 输出前最大自动重试次数（0–5） |
+| `YAI_UPSTREAM_RETRY_BASE_DELAY_MS` / `YAI_UPSTREAM_RETRY_MAX_DELAY_MS` | `300` / `5000` | 指数退避基数与单次等待上限；`Retry-After` 同样受上限约束 |
+
+协议与行为：
+
+- **请求**：`POST {baseUrl}/chat/completions`，`Authorization: Bearer`、`Accept: text/event-stream`、`redirect: 'error'`，请求体 `{ model, messages, stream: true, stream_options: { include_usage: true } }`。
+- **流式解析**：复用 `consumeSseStream` 解析 OpenAI 兼容 SSE：`delta.content` 支持字符串与内容片段数组；`usage` 兼容 `prompt_tokens/completion_tokens` 与 `input_tokens/output_tokens`；忽略无法解析的分块；流内 `error` 对象、非 SSE（`application/json`）响应与空 / 无法解析流均按 `UPSTREAM_ERROR` 处理。
+- **错误映射**：上游失败统一映射 502 `UPSTREAM_ERROR`（流开始前以 SSE `error` 事件表达）；网络错误 / 首包或流空闲超时 / 408 / 429 / 5xx 的 `retryable = true`，400 / 401 / 403 / 404 / 422 / 非流式与无法解析响应为 `false`；不记录也不返回上游响应体；错误事件动作 `retry` / `use_own_model`；失败 0 扣。
+- **超时与重试**：仅对首包前网络错误 / 响应头超时 / 408 / 429 / 5xx，以及**尚未输出任何 delta** 时的流中断做指数退避重试，遵守 `Retry-After`（上限 `YAI_UPSTREAM_RETRY_MAX_DELAY_MS`）；一旦向客户端输出过 delta 不再自动重试，避免重复内容；客户端 abort 立即中止且不重试。
+- **额度**：有 usage 时 `max(1, ceil((inputTokens + outputTokens) / 1000 × 档位费率))`；无 usage 时按 1 点结算；客户端停止沿用 2.4 停止语义（已输出 delta 按 1 点，无输出 0 扣）。
+- **范围**：`general` 已接入；`research` / `document` 在 `upstream` 模式仍返回 `AGENT_NOT_IMPLEMENTED`，真实检索 / 文档管线按第 8 节第 3 项推进。
 - 重新生成不重复插入用户消息（请求携带 `regenerateOf`，客户端复用原用户消息）。
 
 ### 2.5 客户端 BYOK 接口（`@yai/shared`）
@@ -185,7 +211,7 @@ testing 中重复点击：忽略，不重复请求
 - [ ] 上下文条始终显示数据去向（YAI 云 / 服务商域名 / 本机）；默认不用于训练。
 - [ ] 研究与文档引用必须来自真实检索 / 文件分块；无依据拒答；抓取网页视为不可信输入。
 - [ ] 分享：256-bit 随机 token、公开只读、可撤销（410）、`robots noindex`；分享创建 / 撤销已加登录（401）与归属校验（403）。
-- [ ] 生产环境 `CORS_ORIGINS` 不得为 `*`；`YAI_CLOUD_API_KEY` 只由环境注入。
+- [ ] 生产环境 `CORS_ORIGINS` 不得为 `*`；`YAI_CLOUD_API_KEY` 只由环境注入；上游 Base URL 遵守 HTTPS 约束、`redirect: 'error'`，上游响应体不落日志。
 
 ## 5. 17 条验收标准 → 模块 / 当前状态
 
@@ -248,14 +274,15 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 
 当前已验证：
 
-- `packages/shared`：17 个单测（BYOK 校验 / 连接测试 / 两条流式协议 / 停止 / 超时 / 错误映射 14 个；认证契约 strict 校验 3 个）。
-- `apps/server`：24 个单测（应用路由 14 个：验证码登录 / 刷新轮换 / 登出 / 401 / 403 / 限流 / SSE 顺序与实扣 / 拒收 apiKey / 额度阻断与确认 / 研究 / 文档 Mock / 分享鉴权；`AuthService` 8 个：冷却 / 过期 / 尝试次数 / 每身份与每 IP 限流 / 刷新与登出；上游网关映射 2 个）。
-- `apps/server` Postgres 集成测试（7 个）：迁移幂等（含 0002_auth）、认证持久化（验证码摘要、会话、刷新轮换、登出、过期）、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享归属 / 403 / 撤销 / 过期、会话 / 消息 / 附件 / 文档块（pgvector 检索）/ 产物 / 订阅、真实 Postgres 端到端 Bearer 鉴权 SSE 与跨进程分享创建 / 归属撤销。
+- `packages/shared`：18 个单测（BYOK 校验 / 连接测试 / 两条流式协议 / 停止 / 超时 / 错误映射 14 个；认证契约 strict 校验 3 个；SSE 分块活动回调 1 个）。
+- `apps/server`：43 个单测（应用路由 14 个：验证码登录 / 刷新轮换 / 登出 / 401 / 403 / 限流 / SSE 顺序与实扣 / 拒收 apiKey / 额度阻断与确认 / 研究 / 文档 Mock / 分享鉴权；`AuthService` 8 个：冷却 / 过期 / 尝试次数 / 每身份与每 IP 限流 / 刷新与登出；上游网关 12 个：协议与模型映射 / usage 兼容与无 usage 按 1 点 / 5xx 与 429 重试及 Retry-After / 401 不重试 / 首包与流空闲超时 / 已输出 delta 不重试 / 外部 abort（含 usage 已到按 token 结算）/ 流内错误与非 SSE / 配置校验；本地 mock upstream HTTP 集成 4 个：真实 SSE 流式与入账、503 重试、5xx 耗尽 0 扣、客户端中途断开停止计费；环境配置 5 个）。
+- `apps/server` Postgres 集成测试（7 个，未设置 `TEST_DATABASE_URL` 时跳过）：迁移幂等（含 0002_auth）、认证持久化（验证码摘要、会话、刷新轮换、登出、过期）、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享归属 / 403 / 撤销 / 过期、会话 / 消息 / 附件 / 文档块（pgvector 检索）/ 产物 / 订阅、真实 Postgres 端到端 Bearer 鉴权 SSE 与跨进程分享创建 / 归属撤销。
 - 真实 HTTP 冒烟：`/healthz`、验证码登录 → Bearer 调用 `/api/v1/quota`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 创建 / 公开读取 / 非本人 403 / 撤销 410 与 Web `/s/[token]` 渲染。
+- 上游网关本地 mock upstream 冒烟：`YAI_MODEL_MODE=upstream` 指向本地 Node HTTP mock SSE 服务，验证请求头 / 模型映射、流式 delta、usage 与额度入账、503 重试、5xx 耗尽 0 扣、客户端中止后的 stopped / 部分扣费。真实 `YAI_CLOUD_*` 凭据下的厂商协议兼容、网关限流 / 配额告警与生产 HTTPS 端点待凭据到位后验证。
 
 ## 8. 下一里程碑 Definition of Done（Phase 2）
 
-> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403 已完成（防刷限流暂为进程内实现）；「游客 1 次内置对话」仍待做。
+> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403 已完成（防刷限流暂为进程内实现）；「游客 1 次内置对话」仍待做。内置模型真实上游网关已接入（`YAI_MODEL_MODE=upstream`，含配置校验、流式解析、错误映射、首包 / 流空闲超时与重试；已用本地 mock upstream 验证协议与流式链路，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；`research` / `document` 在 upstream 模式下仍待第 3 项真实管线。
 
 1. Postgres 仓储替换内存实现（会话、消息、额度账本、分享、附件、文档块）；Redis 限流 / 任务队列。
 2. 登录（验证码）替换 `x-user-id`；分享创建 / 撤销加鉴权与归属校验；游客限制。
