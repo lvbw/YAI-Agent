@@ -14,6 +14,7 @@ import { ConversationService } from './modules/conversations/conversation.servic
 import { DocumentService } from './modules/documents/document.service';
 import { createEmbeddingProvider, type EmbeddingProvider } from './modules/documents/embedding';
 import { UploadService } from './modules/documents/upload.service';
+import { GuestService } from './modules/guest/guest.service';
 import { createGateway } from './modules/models/create-gateway';
 import type { ModelGateway } from './modules/models/model-gateway';
 import { QuotaService } from './modules/quota/quota.service';
@@ -21,13 +22,18 @@ import { createResearchProviders } from './modules/research/create-research';
 import { ResearchService } from './modules/research/research.service';
 import type { ContentFetcher, SearchProvider } from './modules/research/search-provider';
 import { ShareService } from './modules/shares/share.service';
+import { createIapProviders } from './modules/subscriptions/create-iap';
+import type { IapProviderMap } from './modules/subscriptions/iap-provider';
+import { SubscriptionService } from './modules/subscriptions/subscription.service';
 import { registerArtifactRoutes } from './routes/artifacts';
 import { registerAuthRoutes } from './routes/auth';
 import { registerCatalogRoutes } from './routes/catalog';
 import { registerChatRoutes } from './routes/chat';
 import { registerDocumentRoutes } from './routes/documents';
 import { registerHealthRoutes } from './routes/health';
+import { registerSessionRoutes } from './routes/sessions';
 import { registerShareRoutes } from './routes/shares';
+import { registerSubscriptionRoutes } from './routes/subscriptions';
 import { registerUploadRoutes } from './routes/uploads';
 import { createStorage, type ObjectStorage } from './storage/storage';
 
@@ -40,6 +46,10 @@ export interface BuildAppOptions {
   shares?: ShareService;
   conversations?: ConversationService;
   auth?: AuthService;
+  guest?: GuestService;
+  subscriptions?: SubscriptionService;
+  /** 测试可注入 IAP provider 替身；缺省按 env.IAP_MODE 创建（mock / live）。 */
+  iapProviders?: IapProviderMap;
   /** 测试可注入替身；缺省按 env.DATABASE_URL 创建 Postgres 连接池与仓储。 */
   repositories?: Repositories;
   /** 测试可注入的存储 / 向量化 / 检索替身；缺省按 env 配置创建。 */
@@ -144,6 +154,21 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       sessions: repositories.sessions,
       messages: repositories.messages,
     });
+  const guest =
+    options.guest ??
+    new GuestService({
+      repository: repositories.guest,
+      sessionTtlSeconds: env.GUEST_SESSION_TTL_SECONDS,
+      maxPerIpPerHour: env.GUEST_MAX_PER_IP_PER_HOUR,
+    });
+  const subscriptions =
+    options.subscriptions ??
+    new SubscriptionService({
+      subscriptions: repositories.subscriptions,
+      users: repositories.users,
+      quota,
+      providers: options.iapProviders ?? createIapProviders(env),
+    });
 
   const storage = options.storage ?? createStorage(env);
   const embedding = options.embedding ?? createEmbeddingProvider(env);
@@ -197,13 +222,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   registerHealthRoutes(app, { mode: env.YAI_MODEL_MODE, version: SERVER_VERSION });
-  registerAuthRoutes(app, { auth });
-  registerCatalogRoutes(app, { quota, auth });
-  registerChatRoutes(app, { quota, runtime, conversations, auth });
+  registerAuthRoutes(app, { auth, guest });
+  registerCatalogRoutes(app, { quota, auth, subscriptions });
+  registerChatRoutes(app, { quota, runtime, conversations, auth, guest, subscriptions });
   registerShareRoutes(app, { shares, auth, env });
   registerUploadRoutes(app, { uploads, documents, auth });
   registerDocumentRoutes(app, { documents, auth });
   registerArtifactRoutes(app, { artifacts, auth });
+  registerSessionRoutes(app, { conversations, auth });
+  registerSubscriptionRoutes(app, { subscriptions, auth });
 
   app.setNotFoundHandler((request, reply) => {
     reply.code(404).send({

@@ -9,6 +9,7 @@ import {
 import { AppError } from '../lib/errors';
 import { requireAuth } from '../lib/user';
 import type { AuthService } from '../modules/auth/auth.service';
+import type { GuestService } from '../modules/guest/guest.service';
 
 function parseBody<T>(schema: ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
@@ -31,10 +32,16 @@ function invalidRequestError(error: ZodError): AppError {
 }
 
 /**
- * 验证码登录：POST /api/v1/auth/code、/verify、/refresh、/logout。
+ * 验证码登录：POST /api/v1/auth/code、/verify、/refresh、/logout；
+ * 游客体验会话：POST /api/v1/auth/guest（不建账号资产，仅 1 次内置通用对话）。
  * 请求体均使用 strictObject，额外字段直接 400；请求 IP 用于防刷限流。
  */
-export function registerAuthRoutes(app: FastifyInstance, deps: { auth: AuthService }): void {
+export function registerAuthRoutes(
+  app: FastifyInstance,
+  deps: { auth: AuthService; guest: GuestService },
+): void {
+  app.post('/api/v1/auth/guest', async (request) => deps.guest.issue({ ip: request.ip }));
+
   app.post('/api/v1/auth/code', async (request) => {
     const input = parseBody(AuthCodeRequestSchema, request.body);
     return deps.auth.requestCode({ ...input, ip: request.ip });

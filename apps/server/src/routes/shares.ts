@@ -1,5 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import { CreateShareRequestSchema, ERROR_CODES, type CreateShareResponse } from '@yai/shared';
+import {
+  CreateShareRequestSchema,
+  ERROR_CODES,
+  type CreateShareResponse,
+  type ShareListResponse,
+} from '@yai/shared';
 import type { Env } from '../env';
 import { AppError } from '../lib/errors';
 import { requireAuth } from '../lib/user';
@@ -41,6 +46,19 @@ export function registerShareRoutes(
     };
     reply.code(201);
     return response;
+  });
+
+  /** 我创建的分享列表（管理 / 撤销）。 */
+  app.get('/api/v1/shares', async (request): Promise<ShareListResponse> => {
+    const session = await requireAuth(request, deps.auth);
+    const base = deps.env.SHARE_WEB_BASE_URL.replace(/\/+$/, '');
+    const shares = await deps.shares.list(session.userId);
+    return {
+      shares: shares.map((item) => ({
+        ...item,
+        url: `${base}/s/${item.token}`,
+      })),
+    };
   });
 
   app.get('/api/v1/shares/:token', async (request) => {

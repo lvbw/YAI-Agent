@@ -1,12 +1,21 @@
 import type { FastifyInstance } from 'fastify';
-import { AGENTS, BUILTIN_MODELS, P1_AGENTS } from '@yai/shared';
+import {
+  AGENTS,
+  BUILTIN_MODELS,
+  ERROR_CODES,
+  P1_AGENTS,
+  type QuotaLedgerEntry,
+  type QuotaLedgerResponse,
+} from '@yai/shared';
+import { AppError } from '../lib/errors';
+import { requireUserId } from '../lib/user';
 import type { AuthService } from '../modules/auth/auth.service';
 import type { QuotaService } from '../modules/quota/quota.service';
-import { requireUserId } from '../lib/user';
+import type { SubscriptionService } from '../modules/subscriptions/subscription.service';
 
 export function registerCatalogRoutes(
   app: FastifyInstance,
-  deps: { quota: QuotaService; auth: AuthService },
+  deps: { quota: QuotaService; auth: AuthService; subscriptions: SubscriptionService },
 ): void {
   /** 内置模型目录：只暴露两档，不暴露真实厂商与模型名。 */
   app.get('/api/v1/models/builtin', async () => ({ models: BUILTIN_MODELS }));
@@ -14,6 +23,35 @@ export function registerCatalogRoutes(
   /** 智能体目录：P0 三个 + P1 写作（仅展示禁用态）。 */
   app.get('/api/v1/agents', async () => ({ agents: AGENTS, p1Agents: P1_AGENTS }));
 
-  /** 当前登录用户额度（需 Authorization: Bearer 会话令牌）。 */
-  app.get('/api/v1/quota', async (request) => deps.quota.getSummary(await requireUserId(request, deps.auth)));
+  /** 当前登录用户额度（需 Authorization: Bearer 会话令牌）；读取前同步到期订阅权益。 */
+  app.get('/api/v1/quota', async (request) => {
+    const userId = await requireUserId(request, deps.auth);
+    await deps.subscriptions.syncEntitlement(userId);
+    return deps.quota.getSummary(userId);
+  });
+
+  /** 额度流水：预估 / 实扣 / 停止 / 失败 / 套餐调整 / 退回。 */
+  app.get('/api/v1/quota/ledger', async (request): Promise<QuotaLedgerResponse> => {
+    const userId = await requireUserId(request, deps.auth);
+    const rawLimit = (request.query as { limit?: unknown } | undefined)?.limit;
+    let limit = 50;
+    if (rawLimit !== undefined) {
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+        throw new AppError(ERROR_CODES.INVALID_REQUEST, 'limit 需为 1–100 的整数', { statusCode: 400 });
+      }
+      limit = parsed;
+    }
+    const entries = await deps.quota.listLedger(userId, { limit });
+    const response: QuotaLedgerEntry[] = entries.map((entry) => ({
+      id: entry.id,
+      delta: entry.delta,
+      reason: entry.reason,
+      refId: entry.refId,
+      meta: entry.meta,
+      periodStart: entry.periodStart.toISOString(),
+      createdAt: entry.createdAt.toISOString(),
+    }));
+    return { entries: response };
+  });
 }

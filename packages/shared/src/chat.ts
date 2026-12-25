@@ -31,6 +31,12 @@ export const ERROR_CODES = {
   ATTACHMENT_NOT_FOUND: 'ATTACHMENT_NOT_FOUND',
   ARTIFACT_NOT_FOUND: 'ARTIFACT_NOT_FOUND',
   ARTIFACT_NOT_READY: 'ARTIFACT_NOT_READY',
+  GUEST_CHAT_EXHAUSTED: 'GUEST_CHAT_EXHAUSTED',
+  SUBSCRIPTION_RECEIPT_INVALID: 'SUBSCRIPTION_RECEIPT_INVALID',
+  SUBSCRIPTION_PRODUCT_MISMATCH: 'SUBSCRIPTION_PRODUCT_MISMATCH',
+  SUBSCRIPTION_PROVIDER_UNAVAILABLE: 'SUBSCRIPTION_PROVIDER_UNAVAILABLE',
+  SUBSCRIPTION_PROVIDER_ERROR: 'SUBSCRIPTION_PROVIDER_ERROR',
+  SUBSCRIPTION_OWNERSHIP_CONFLICT: 'SUBSCRIPTION_OWNERSHIP_CONFLICT',
 } as const;
 
 export const ChatMessageSchema = z.strictObject({
@@ -156,6 +162,16 @@ export const QUOTA_PLANS = {
 } as const;
 export type PlanId = keyof typeof QUOTA_PLANS;
 export const PlanIdSchema = z.enum(['free', 'pro']);
+
+export const QuotaLedgerReasonSchema = z.enum([
+  'estimate',
+  'charge',
+  'stop',
+  'failure',
+  'adjust',
+  'refund',
+]);
+export type QuotaLedgerReason = z.infer<typeof QuotaLedgerReasonSchema>;
 
 export type QuotaState = 'ok' | 'low' | 'exhausted';
 

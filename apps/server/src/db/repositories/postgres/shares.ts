@@ -70,6 +70,19 @@ export function createPostgresShareRepository(pool: Pool): ShareRepository {
       return row ? mapShare(row) : null;
     },
 
+    async listByUser(userId, options = {}) {
+      const limit = options.limit ?? 100;
+      const result = await query<ShareRow>(
+        pool,
+        `SELECT * FROM shares
+         WHERE user_id = $1
+         ORDER BY created_at DESC, token DESC
+         LIMIT $2`,
+        [userId, limit],
+      );
+      return result.rows.map(mapShare);
+    },
+
     async revoke(token, revokedAt) {
       const result = await query<ShareRow>(
         pool,

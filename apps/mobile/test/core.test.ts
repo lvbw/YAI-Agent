@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { AuthSessionResponse, ChatStreamEvent, CustomModelMeta, QuotaSummary } from '@yai/shared';
 import { validatePickedDocument } from '../src/core/attachments';
 import { parseAuthSession, serializeAuthSession, isSessionExpiredLocally } from '../src/core/authSession';
+import { guestSessionAvailable, parseGuestSession, serializeGuestSession } from '../src/core/guestSession';
+import {
+  buildMockPurchasePayload,
+  entitlementExpiryText,
+  iapProductLabel,
+  mockPurchaseDurationSeconds,
+  parseMockPurchases,
+} from '../src/core/iap';
 import { buildConversationMarkdown, buildExportBundle, serializeExportBundle } from '../src/core/export';
 import { formatBytes, formatRelativeTime, truncate } from '../src/core/format';
 import { buildByokHistory } from '../src/core/history';
@@ -586,6 +594,64 @@ describe('mobile state core', () => {
     expect(parseAuthSession(JSON.stringify({ ...session, user: { id: 'x', plan: 'gold' } }))).toBeNull();
     expect(isSessionExpiredLocally(session, new Date('2026-12-25T10:00:00Z').getTime())).toBe(false);
     expect(isSessionExpiredLocally(session, new Date('2027-02-01T00:00:00Z').getTime())).toBe(true);
+  });
+
+  it('parses guest trial sessions and enforces one chat / expiry locally', () => {
+    const guest = {
+      guestToken: 'gst_guest-token-123456',
+      tokenType: 'Guest' as const,
+      expiresAt: '2026-12-25T12:00:00.000Z',
+      remainingChats: 1,
+    };
+    const serialized = serializeGuestSession(guest);
+    expect(parseGuestSession(serialized)).toEqual(guest);
+    expect(parseGuestSession('not-json')).toBeNull();
+    expect(parseGuestSession(JSON.stringify({ ...guest, guestToken: 'nope' }))).toBeNull();
+    expect(parseGuestSession(JSON.stringify({ ...guest, tokenType: 'Bearer' }))).toBeNull();
+    expect(guestSessionAvailable(guest, new Date('2026-12-25T10:00:00Z').getTime())).toBe(true);
+    expect(guestSessionAvailable({ ...guest, remainingChats: 0 }, new Date('2026-12-25T10:00:00Z').getTime())).toBe(false);
+    expect(guestSessionAvailable(guest, new Date('2026-12-25T12:00:01Z').getTime())).toBe(false);
+    expect(guestSessionAvailable(null)).toBe(false);
+  });
+
+  it('builds mock IAP purchases with monthly / yearly durations and whitelist parsing', () => {
+    expect(mockPurchaseDurationSeconds('yai.pro.monthly')).toBe(30 * 24 * 60 * 60);
+    expect(mockPurchaseDurationSeconds('yai.pro.yearly')).toBe(365 * 24 * 60 * 60);
+    expect(iapProductLabel('yai.pro.monthly')).toContain('月付');
+    expect(iapProductLabel('yai.pro.yearly')).toContain('年付');
+
+    const fixedNow = new Date('2026-12-25T10:00:00.000Z').getTime();
+    const payload = buildMockPurchasePayload({
+      productId: 'yai.pro.monthly',
+      originalTransactionId: 'mock-orig-1',
+      now: fixedNow,
+    });
+    expect(payload).toMatchObject({
+      productId: 'yai.pro.monthly',
+      originalTransactionId: 'mock-orig-1',
+      status: 'active',
+    });
+    expect(new Date(payload.expiresAt ?? 0).getTime()).toBe(fixedNow + 30 * 24 * 60 * 60 * 1000);
+
+    const parsed = parseMockPurchases(JSON.stringify([{ ...payload, apiKey: 'should-drop' }, { bad: true }]));
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual(payload);
+    expect(parseMockPurchases('not-json')).toEqual([]);
+    expect(parseMockPurchases(JSON.stringify({ purchases: [payload] }))).toEqual([]);
+
+    expect(
+      entitlementExpiryText({
+        plan: 'pro',
+        active: true,
+        provider: 'apple',
+        originalTransactionId: 'orig',
+        status: 'active',
+        expiresAt: '2027-01-24T10:00:00.000Z',
+      }),
+    ).toContain('有效期至');
+    expect(
+      entitlementExpiryText({ plan: 'free', active: false, provider: null, originalTransactionId: null, status: null, expiresAt: null }),
+    ).toBe('');
   });
 
   it('formats utility strings', () => {

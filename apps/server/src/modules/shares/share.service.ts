@@ -1,7 +1,21 @@
 import { randomBytes } from 'node:crypto';
-import { ERROR_CODES, type CreateShareRequest, type ShareSnapshot } from '@yai/shared';
+import {
+  ERROR_CODES,
+  type CreateShareRequest,
+  type ShareListItemStatus,
+  type ShareSnapshot,
+} from '@yai/shared';
 import { AppError } from '../../lib/errors';
-import type { ShareRepository } from '../../db/repositories';
+import type { ShareRecord, ShareRepository } from '../../db/repositories';
+
+export interface ShareListEntry {
+  token: string;
+  title: string;
+  status: ShareListItemStatus;
+  createdAt: string;
+  revokedAt: string | null;
+  expiresAt: string | null;
+}
 
 export interface ShareServiceOptions {
   repository: ShareRepository;
@@ -49,6 +63,28 @@ export class ShareService {
       throw new AppError(ERROR_CODES.SHARE_REVOKED, '分享链接已失效或已撤销', { statusCode: 410 });
     }
     return record.snapshot;
+  }
+
+  /** 我创建的分享列表（管理 / 撤销）：按创建时间倒序。 */
+  async list(userId: string, options: { limit?: number } = {}): Promise<ShareListEntry[]> {
+    const records = await this.repository.listByUser(userId, options);
+    const now = this.now().getTime();
+    return records.map((record: ShareRecord) => {
+      const expired = record.expiresAt !== null && record.expiresAt.getTime() <= now;
+      const status: ShareListItemStatus = record.revokedAt
+        ? 'revoked'
+        : expired
+          ? 'expired'
+          : 'active';
+      return {
+        token: record.token,
+        title: record.title,
+        status,
+        createdAt: record.createdAt.toISOString(),
+        revokedAt: record.revokedAt ? record.revokedAt.toISOString() : null,
+        expiresAt: record.expiresAt ? record.expiresAt.toISOString() : null,
+      };
+    });
   }
 
   /** 撤销必须由创建者本人操作：非本人 403；不存在 404；重复撤销幂等。 */

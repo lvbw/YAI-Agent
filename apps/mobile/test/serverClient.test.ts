@@ -444,3 +444,206 @@ describe('ServerClient uploads / documents / artifacts', () => {
     await expect(client.exportArtifact('missing', 'md')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' });
   });
 });
+
+describe('ServerClient guest trial & IAP', () => {
+  const guestSession = {
+    guestToken: 'gst_guest-token',
+    tokenType: 'Guest' as const,
+    expiresAt: '2026-12-26T10:00:00.000Z',
+    remainingChats: 1,
+  };
+  const chatRequest: BuiltinChatRequest = {
+    sessionId: 'guest-session-1',
+    agentId: 'general',
+    modelId: 'builtin-fast',
+    messages: [{ role: 'user', content: '游客体验' }],
+  };
+  const quota = {
+    userId: 'usr_1',
+    plan: 'pro' as const,
+    total: 1200,
+    used: 0,
+    remaining: 1200,
+    state: 'ok' as const,
+    periodStart: '2026-12-01T00:00:00.000Z',
+    periodEnd: '2027-01-01T00:00:00.000Z',
+  };
+  const entitlement = {
+    plan: 'pro' as const,
+    active: true,
+    provider: 'apple' as const,
+    originalTransactionId: 'orig-1',
+    status: 'active' as const,
+    expiresAt: '2027-01-24T10:00:00.000Z',
+  };
+  const subscription = {
+    provider: 'apple' as const,
+    originalTransactionId: 'orig-1',
+    plan: 'pro' as const,
+    status: 'active' as const,
+    expiresAt: '2027-01-24T10:00:00.000Z',
+    createdAt: '2026-12-25T10:00:00.000Z',
+    updatedAt: '2026-12-25T10:00:00.000Z',
+  };
+
+  it('requests a guest session without login and streams one guest chat with the guest token', async () => {
+    const auth = new MemoryAuthStore(null);
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      if (url.endsWith('/api/v1/auth/guest')) {
+        expect(headerValue(init, 'authorization')).toBeUndefined();
+        return jsonResponse(200, guestSession);
+      }
+      if (url.endsWith('/api/v1/chat/stream')) {
+        expect(headerValue(init, 'authorization')).toBe('Bearer gst_guest-token');
+        return sseResponse([
+          {
+            type: 'message.started',
+            messageId: 'm1',
+            sessionId: 'guest-session-1',
+            agentId: 'general',
+            modelId: 'builtin-fast',
+            createdAt: '2026-12-25T10:00:00.000Z',
+          },
+          { type: 'delta', text: '你好' },
+          {
+            type: 'usage',
+            usage: { modelId: 'builtin-fast', modelName: 'YAI 极速', source: 'builtin', quotaCharged: 0 },
+          },
+          { type: 'done', messageId: 'm1', finishReason: 'stop' },
+        ]);
+      }
+      return jsonResponse(404, {});
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const issued = await client.requestGuestSession();
+    expect(issued).toEqual(guestSession);
+    const events: ChatStreamEvent[] = [];
+    const result = await client.streamGuestChat(chatRequest, issued.guestToken, {
+      onEvent: (event) => events.push(event),
+    });
+    expect(result.aborted).toBe(false);
+    expect(events.map((event) => event.type)).toEqual(['message.started', 'delta', 'usage', 'done']);
+    expect(requests.map((item) => item.url.replace(base, ''))).toEqual([
+      '/api/v1/auth/guest',
+      '/api/v1/chat/stream',
+    ]);
+    // 游客请求不写登录会话
+    expect(auth.session).toBeNull();
+    expect(auth.writes).toHaveLength(0);
+  });
+
+  it('preserves GUEST_CHAT_EXHAUSTED error code on 401 guest chat', async () => {
+    const auth = new MemoryAuthStore(null);
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse(401, {
+        error: {
+          code: 'GUEST_CHAT_EXHAUSTED',
+          message: '游客体验已用完，登录后继续使用内置模型',
+          details: { remainingChats: 0 },
+        },
+      }),
+    );
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(
+      client.streamGuestChat(chatRequest, 'gst_guest-token', { onEvent: () => undefined }),
+    ).rejects.toMatchObject({ code: 'GUEST_CHAT_EXHAUSTED', status: 401 });
+  });
+
+  it('verifies receipts, restores purchases and reads subscription / ledger with bearer auth', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      if (url.endsWith('/api/v1/subscriptions/verify')) {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toEqual({ provider: 'apple', receipt: 'mock_iap%7B%7D', productId: 'yai.pro.monthly' });
+        return jsonResponse(200, { ok: true, subscription, entitlement, quota });
+      }
+      if (url.endsWith('/api/v1/subscriptions/restore')) {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toEqual({ provider: 'google', purchaseTokens: ['token-1'] });
+        return jsonResponse(200, {
+          ok: true,
+          restored: 1,
+          subscriptions: [subscription],
+          entitlement,
+          quota,
+        });
+      }
+      if (url.endsWith('/api/v1/subscriptions')) {
+        return jsonResponse(200, { ok: true, entitlement, subscriptions: [subscription], quota });
+      }
+      if (url.includes('/api/v1/quota/ledger')) {
+        return jsonResponse(200, {
+          entries: [
+            {
+              id: 'l1',
+              delta: 0,
+              reason: 'adjust',
+              refId: null,
+              meta: { plan: 'pro', total: 1200 },
+              periodStart: '2026-12-01T00:00:00.000Z',
+              createdAt: '2026-12-25T10:00:00.000Z',
+            },
+          ],
+        });
+      }
+      return jsonResponse(404, {});
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const verified = await client.verifySubscription({
+      provider: 'apple',
+      receipt: 'mock_iap%7B%7D',
+      productId: 'yai.pro.monthly',
+    });
+    expect(verified).toMatchObject({ ok: true, entitlement: { plan: 'pro', active: true }, quota: { total: 1200 } });
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+
+    const restored = await client.restoreSubscription({ provider: 'google', purchaseTokens: ['token-1'] });
+    expect(restored).toMatchObject({ ok: true, restored: 1, entitlement: { active: true } });
+
+    const status = await client.getSubscription();
+    expect(status.entitlement.originalTransactionId).toBe('orig-1');
+
+    const ledger = await client.getQuotaLedger(20);
+    expect(ledger.entries[0]).toMatchObject({ reason: 'adjust' });
+    expect(requests[3]!.url).toBe(`${base}/api/v1/quota/ledger?limit=20`);
+
+    // strict 校验：额外字段（如 apiKey）在客户端即被拦截
+    await expect(
+      client.verifySubscription({
+        provider: 'apple',
+        receipt: 'r',
+        apiKey: 'sk-should-not-be-sent',
+      } as unknown as Parameters<ServerClient['verifySubscription']>[0]),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(4);
+  });
+
+  it('maps subscription errors (invalid receipt / conflict / provider unavailable) to ApiError', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const errors = [
+      { status: 400, body: { error: { code: 'SUBSCRIPTION_RECEIPT_INVALID', message: '收据无效', details: { provider: 'apple', reason: 'malformed' } } } },
+      { status: 409, body: { error: { code: 'SUBSCRIPTION_OWNERSHIP_CONFLICT', message: '已绑定其他账号' } } },
+      { status: 502, body: { error: { code: 'SUBSCRIPTION_PROVIDER_UNAVAILABLE', message: '商店不可用', actions: ['retry'] } } },
+    ];
+    let index = 0;
+    const { fetchImpl } = fakeFetch(() => jsonResponse(errors[index]!.status, errors[index]!.body));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(client.verifySubscription({ provider: 'apple', receipt: 'bad' })).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_RECEIPT_INVALID',
+      status: 400,
+      details: { provider: 'apple', reason: 'malformed' },
+    });
+    index = 1;
+    await expect(client.restoreSubscription({ provider: 'apple', receipt: 'dup' })).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_OWNERSHIP_CONFLICT',
+      status: 409,
+    });
+    index = 2;
+    await expect(client.verifySubscription({ provider: 'apple', receipt: 'slow' })).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_PROVIDER_UNAVAILABLE',
+      status: 502,
+      actions: ['retry'],
+      retryable: true,
+    });
+  });
+});

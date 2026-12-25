@@ -15,7 +15,14 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
   let metaLine = '';
   let noteLine = '';
   if (resolved.source === 'builtin') {
-    metaLine = `${auth ? `免费额度剩余 ${percent}%` : '登录后查看免费额度'} · ${builtinContextText(resolved.builtinId ?? 'builtin-fast')}`;
+    const guestRemaining = controller.guestSession?.remainingChats ?? 1;
+    metaLine = `${
+      auth
+        ? `免费额度剩余 ${percent}%`
+        : guestRemaining > 0
+          ? '游客可体验 1 次内置通用对话'
+          : '游客体验已用完 · 登录后继续'
+    } · ${builtinContextText(resolved.builtinId ?? 'builtin-fast')}`;
     noteLine = '内置模型 · 零配置 · 数据发往 YAI 云';
   } else if (meta) {
     const preset = getProviderPreset(meta.providerId);
@@ -29,8 +36,8 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
   }
 
   const accountLabel = auth
-    ? `${auth.user.phone ?? auth.user.email ?? '已登录账号'} · ${quotaPlanName(auth.user.plan)}`
-    : '登录 / 注册（验证码登录，保存历史与同步）';
+    ? `${auth.user.phone ?? auth.user.email ?? '已登录账号'} · ${quotaPlanName(state.quota?.plan ?? auth.user.plan)}`
+    : '游客体验 · 登录 / 注册（保存历史、升级 Pro）';
 
   return (
     <Screen dark contentStyle={styles.content}>
@@ -99,7 +106,7 @@ export function LaunchScreen({ controller }: { controller: AppController }) {
 
       <Text style={styles.footer}>
         内置模型请求发往 YAI 云并扣平台额度；自有 / 本地模型由设备直连服务商或本机，不扣平台额度。
-        {'\n'}当前服务端已启用验证码登录：首次发送、保存历史或切换自有模型前需登录。
+        {'\n'}游客可体验 1 次内置通用对话；保存 / 同步历史、研究 / 文档助手、自有模型与购买 Pro 需验证码登录。
       </Text>
     </Screen>
   );

@@ -3,6 +3,8 @@ import {
   AuthVerifyRequestSchema,
   BuiltinChatRequestSchema,
   ChatStreamEventSchema,
+  SubscriptionRestoreRequestSchema,
+  SubscriptionVerifyRequestSchema,
   UploadPresignRequestSchema,
   consumeSseStream,
   type Artifact,
@@ -15,7 +17,14 @@ import {
   type DocumentDetailResponse,
   type DocumentListResponse,
   type FetchLike,
+  type GuestSessionResponse,
+  type QuotaLedgerResponse,
   type QuotaSummary,
+  type SubscriptionRestoreRequest,
+  type SubscriptionRestoreResponse,
+  type SubscriptionStatusResponse,
+  type SubscriptionVerifyRequest,
+  type SubscriptionVerifyResponse,
   type UploadCompleteResponse,
   type UploadPresignRequest,
   type UploadPresignResponse,
@@ -231,25 +240,42 @@ export class ServerClient {
     return this.authorizedJson<QuotaSummary>('/api/v1/quota', { method: 'GET' });
   }
 
-  /**
-   * 内置模型流式对话（POST /api/v1/chat/stream）。
-   * 发送前错误（402 / 400 等）以 ApiError 抛出；流内 error 事件通过 onEvent 交付。
-   * 用户停止 = abort signal；返回 { aborted: true }，调用方保留已收到内容。
-   */
-  async streamChat(input: BuiltinChatRequest, handlers: StreamChatHandlers): Promise<{ aborted: boolean }> {
-    const payload = this.validate(BuiltinChatRequestSchema.safeParse(input));
-    let response: Response;
-    try {
-      response = await this.authorizedFetch('/api/v1/chat/stream', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-        body: JSON.stringify(payload),
-        ...(handlers.signal ? { signal: handlers.signal } : {}),
-      });
-    } catch (error) {
-      if (handlers.signal?.aborted || isAbortError(error)) return { aborted: true };
-      throw error;
-    }
+  async getQuotaLedger(limit?: number): Promise<QuotaLedgerResponse> {
+    const query = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : '';
+    return this.authorizedJson<QuotaLedgerResponse>(`/api/v1/quota/ledger${query}`, { method: 'GET' });
+  }
+
+  /** 游客体验会话：不登录也可获得 1 次内置通用对话（令牌不持久化到服务端用户）。 */
+  async requestGuestSession(): Promise<GuestSessionResponse> {
+    return this.publicPost<GuestSessionResponse>('/api/v1/auth/guest', {});
+  }
+
+  async verifySubscription(input: SubscriptionVerifyRequest): Promise<SubscriptionVerifyResponse> {
+    const payload = this.validate(SubscriptionVerifyRequestSchema.safeParse(input));
+    return this.authorizedJson<SubscriptionVerifyResponse>('/api/v1/subscriptions/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async restoreSubscription(input: SubscriptionRestoreRequest): Promise<SubscriptionRestoreResponse> {
+    const payload = this.validate(SubscriptionRestoreRequestSchema.safeParse(input));
+    return this.authorizedJson<SubscriptionRestoreResponse>('/api/v1/subscriptions/restore', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getSubscription(): Promise<SubscriptionStatusResponse> {
+    return this.authorizedJson<SubscriptionStatusResponse>('/api/v1/subscriptions', { method: 'GET' });
+  }
+
+  private async consumeChatStream(
+    response: Response,
+    handlers: StreamChatHandlers,
+  ): Promise<{ aborted: boolean }> {
     if (!response.ok) throw await this.toApiError(response);
     if (!response.body) {
       throw new ApiError('UPSTREAM_ERROR', '服务未返回流式响应', { status: 502, retryable: true });
@@ -277,6 +303,54 @@ export class ServerClient {
       throw new ApiError('UPSTREAM_ERROR', '服务端返回了无法解析的流式事件', { status: 502, retryable: true });
     }
     return { aborted: false };
+  }
+
+  /**
+   * 内置模型流式对话（POST /api/v1/chat/stream）。
+   * 发送前错误（402 / 400 / 401 等）以 ApiError 抛出；流内 error 事件通过 onEvent 交付。
+   * 用户停止 = abort signal；返回 { aborted: true }，调用方保留已收到内容。
+   */
+  async streamChat(input: BuiltinChatRequest, handlers: StreamChatHandlers): Promise<{ aborted: boolean }> {
+    const payload = this.validate(BuiltinChatRequestSchema.safeParse(input));
+    let response: Response;
+    try {
+      response = await this.authorizedFetch('/api/v1/chat/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify(payload),
+        ...(handlers.signal ? { signal: handlers.signal } : {}),
+      });
+    } catch (error) {
+      if (handlers.signal?.aborted || isAbortError(error)) return { aborted: true };
+      throw error;
+    }
+    return this.consumeChatStream(response, handlers);
+  }
+
+  /** 游客内置通用对话：使用游客令牌（gst_）而非登录令牌；不触发 refresh。 */
+  async streamGuestChat(
+    input: BuiltinChatRequest,
+    guestToken: string,
+    handlers: StreamChatHandlers,
+  ): Promise<{ aborted: boolean }> {
+    const payload = this.validate(BuiltinChatRequestSchema.safeParse(input));
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.endpoint('/api/v1/chat/stream'), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'text/event-stream',
+          authorization: `Bearer ${guestToken}`,
+        },
+        body: JSON.stringify(payload),
+        ...(handlers.signal ? { signal: handlers.signal } : {}),
+      });
+    } catch (error) {
+      if (handlers.signal?.aborted || isAbortError(error)) return { aborted: true };
+      throw error;
+    }
+    return this.consumeChatStream(response, handlers);
   }
 
   async presignUpload(input: UploadPresignRequest): Promise<UploadPresignResponse> {

@@ -347,6 +347,7 @@ export interface CreateShareRecordInput {
 export interface ShareRepository {
   create(input: CreateShareRecordInput): Promise<ShareRecord>;
   findByToken(token: string): Promise<ShareRecord | null>;
+  listByUser(userId: string, options?: { limit?: number }): Promise<ShareRecord[]>;
   /** 幂等撤销：已撤销时保留原 revokedAt。 */
   revoke(token: string, revokedAt?: Date): Promise<ShareRecord | null>;
 }
@@ -385,6 +386,28 @@ export interface SubscriptionRepository {
   ): Promise<SubscriptionRecord | null>;
 }
 
+export interface GuestSessionRecord {
+  id: string;
+  tokenHash: string;
+  remainingChats: number;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateGuestSessionInput {
+  tokenHash: string;
+  expiresAt: Date;
+  remainingChats?: number;
+}
+
+export interface GuestRepository {
+  create(input: CreateGuestSessionInput): Promise<GuestSessionRecord>;
+  findByTokenHash(tokenHash: string): Promise<GuestSessionRecord | null>;
+  /** 原子消耗 1 次游客对话；剩余为 0 或已过期时返回 null。 */
+  consumeChat(id: string, now: Date): Promise<GuestSessionRecord | null>;
+}
+
 /** 服务端数据层依赖集合，便于 buildApp 注入 Postgres 实现或测试替身。 */
 export interface Repositories {
   users: UserRepository;
@@ -397,4 +420,5 @@ export interface Repositories {
   shares: ShareRepository;
   subscriptions: SubscriptionRepository;
   auth: AuthRepository;
+  guest: GuestRepository;
 }

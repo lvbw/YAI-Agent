@@ -7,6 +7,7 @@ import type {
   AuthSessionRecord,
   DocumentChunkRecord,
   DocumentChunkSearchResult,
+  GuestSessionRecord,
   JsonObject,
   MessageRecord,
   QuotaAccountRecord,
@@ -32,6 +33,7 @@ export function createInMemoryRepositories(): Repositories {
   const subscriptions = new Map<string, SubscriptionRecord>();
   const authCodes = new Map<string, AuthCodeRecord>();
   const authSessions = new Map<string, AuthSessionRecord>();
+  const guestSessions = new Map<string, GuestSessionRecord>();
 
   const now = () => new Date();
 
@@ -427,6 +429,13 @@ export function createInMemoryRepositories(): Repositories {
         const found = shares.get(token);
         return found ? { ...found } : null;
       },
+      async listByUser(userId, options = {}) {
+        return [...shares.values()]
+          .filter((item) => item.userId === userId)
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+          .slice(0, options.limit ?? 100)
+          .map((item) => ({ ...item }));
+      },
       async revoke(token, revokedAt) {
         const found = shares.get(token);
         if (!found) return null;
@@ -560,6 +569,34 @@ export function createInMemoryRepositories(): Repositories {
         if (!found.revokedAt) found.revokedAt = revokedAt;
         found.updatedAt = now();
         return true;
+      },
+    },
+    guest: {
+      async create(input) {
+        const timestamp = now();
+        const record: GuestSessionRecord = {
+          id: randomUUID(),
+          tokenHash: input.tokenHash,
+          remainingChats: input.remainingChats ?? 1,
+          expiresAt: new Date(input.expiresAt),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        guestSessions.set(record.id, record);
+        return { ...record };
+      },
+      async findByTokenHash(tokenHash) {
+        for (const session of guestSessions.values()) {
+          if (session.tokenHash === tokenHash) return { ...session };
+        }
+        return null;
+      },
+      async consumeChat(id, nowDate) {
+        const found = guestSessions.get(id);
+        if (!found || found.remainingChats <= 0 || found.expiresAt.getTime() <= nowDate.getTime()) return null;
+        found.remainingChats -= 1;
+        found.updatedAt = now();
+        return { ...found };
       },
     },
   };
