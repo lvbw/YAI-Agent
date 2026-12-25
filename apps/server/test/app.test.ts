@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChatStreamEvent } from '@yai/shared';
 import { buildApp } from '../src/app';
 import type { Env } from '../src/env';
+import { createInMemoryRepositories } from './helpers/in-memory-repositories';
 
 function testEnv(overrides: Partial<Env> = {}): Env {
   return {
@@ -21,6 +22,11 @@ function testEnv(overrides: Partial<Env> = {}): Env {
     QUOTA_PRO_MONTHLY: 1200,
     SHARE_WEB_BASE_URL: 'http://localhost:3000',
     MOCK_DELAY_MS: 0,
+    DATABASE_URL: '',
+    DATABASE_SSL: 'disable',
+    DATABASE_POOL_MAX: 10,
+    DATABASE_IDLE_TIMEOUT_MS: 30_000,
+    DATABASE_CONNECTION_TIMEOUT_MS: 10_000,
     ...overrides,
   };
 }
@@ -48,7 +54,7 @@ async function chat(app: Awaited<ReturnType<typeof buildApp>>, payload: Record<s
 
 describe('catalog & health', () => {
   it('exposes health, two builtin models, agents and quota', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false });
+    const app = await buildApp({ env: testEnv(), logger: false, repositories: createInMemoryRepositories() });
 
     const health = await app.inject({ method: 'GET', url: '/healthz' });
     expect(health.statusCode).toBe(200);
@@ -69,7 +75,8 @@ describe('catalog & health', () => {
 
 describe('builtin chat SSE', () => {
   it('streams general chat, deducts quota and emits usage before done', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false });
+    const repositories = createInMemoryRepositories();
+    const app = await buildApp({ env: testEnv(), logger: false, repositories });
 
     const response = await chat(app, {
       agentId: 'general',
@@ -96,11 +103,28 @@ describe('builtin chat SSE', () => {
     const quota = await app.inject({ method: 'GET', url: '/api/v1/quota', headers: { 'x-user-id': 'u-test' } });
     expect(quota.json()).toMatchObject({ used: 2, remaining: 98 });
 
+    const started = events.find((event) => event.type === 'message.started');
+    expect(started).toMatchObject({ type: 'message.started', agentId: 'general', modelId: 'builtin-fast' });
+    const sessions = await repositories.sessions.listByUser('u-test');
+    expect(sessions).toHaveLength(1);
+    const sessionId = sessions[0]!.id;
+    expect(started && started.type === 'message.started' ? started.sessionId : '').toBe(sessionId);
+    const persistedMessages = await repositories.messages.listBySession(sessionId);
+    expect(persistedMessages.map((message) => message.role)).toEqual(['user', 'assistant']);
+    expect(persistedMessages[1]).toMatchObject({
+      modelSource: 'builtin',
+      modelLabel: 'YAI 极速',
+      finishReason: 'stop',
+      usage: { quotaCharged: 2, quotaRemaining: 98 },
+    });
+    const ledger = await repositories.quota.listLedger('u-test');
+    expect(ledger.map((entry) => entry.reason)).toEqual(expect.arrayContaining(['estimate', 'charge']));
+
     await app.close();
   });
 
   it('rejects any request that tries to send an apiKey to the server', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false });
+    const app = await buildApp({ env: testEnv(), logger: false, repositories: createInMemoryRepositories() });
     const response = await chat(app, {
       agentId: 'general',
       modelId: 'builtin-fast',
@@ -113,7 +137,7 @@ describe('builtin chat SSE', () => {
   });
 
   it('blocks before streaming when quota is exhausted', async () => {
-    const app = await buildApp({ env: testEnv({ QUOTA_FREE_MONTHLY: 5 }), logger: false });
+    const app = await buildApp({ env: testEnv({ QUOTA_FREE_MONTHLY: 5 }), logger: false, repositories: createInMemoryRepositories() });
     const response = await chat(app, {
       agentId: 'general',
       modelId: 'builtin-deep',
@@ -131,7 +155,7 @@ describe('builtin chat SSE', () => {
   });
 
   it('requires explicit confirmation when remaining is below the estimate ceiling', async () => {
-    const app = await buildApp({ env: testEnv({ QUOTA_FREE_MONTHLY: 1 }), logger: false });
+    const app = await buildApp({ env: testEnv({ QUOTA_FREE_MONTHLY: 1 }), logger: false, repositories: createInMemoryRepositories() });
     const payload = {
       agentId: 'general',
       modelId: 'builtin-fast',
@@ -152,7 +176,7 @@ describe('builtin chat SSE', () => {
   });
 
   it('runs research mock with steps, >=5 sources, artifact and report', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false });
+    const app = await buildApp({ env: testEnv(), logger: false, repositories: createInMemoryRepositories() });
     const response = await chat(app, {
       agentId: 'research',
       modelId: 'builtin-deep',
@@ -172,7 +196,7 @@ describe('builtin chat SSE', () => {
   });
 
   it('guides users to add files and refuses when the document has no evidence', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false });
+    const app = await buildApp({ env: testEnv(), logger: false, repositories: createInMemoryRepositories() });
 
     const noFiles = await chat(app, {
       agentId: 'document',
@@ -221,7 +245,7 @@ describe('read-only shares', () => {
   };
 
   it('creates, reads, revokes and rejects non-whitelisted fields', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false });
+    const app = await buildApp({ env: testEnv(), logger: false, repositories: createInMemoryRepositories() });
 
     const created = await app.inject({ method: 'POST', url: '/api/v1/shares', payload });
     expect(created.statusCode).toBe(201);

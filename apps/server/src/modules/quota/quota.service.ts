@@ -8,17 +8,14 @@ import {
   type QuotaSummary,
 } from '@yai/shared';
 import { AppError } from '../../lib/errors';
-
-interface QuotaAccount {
-  userId: string;
-  plan: PlanId;
-  total: number;
-  used: number;
-  periodStart: Date;
-  periodEnd: Date;
-}
+import type {
+  QuotaAccountRecord,
+  QuotaLedgerRecord,
+  QuotaRepository,
+} from '../../db/repositories';
 
 export interface QuotaServiceOptions {
+  repository: QuotaRepository;
   freeMonthly?: number;
   proMonthly?: number;
   now?: () => Date;
@@ -31,14 +28,15 @@ function monthPeriod(now: Date): { start: Date; end: Date } {
 }
 
 /**
- * 额度服务（脚手架为内存实现；Phase 2 替换为 Postgres 账本）。
+ * 额度服务（Postgres 仓储 + 账本）。
  * 规则：任务前预估 → 不足则阻断/确认；完成后实扣；失败不扣；停止按已产生内容扣；不静默超额。
  */
 export class QuotaService {
-  private readonly accounts = new Map<string, QuotaAccount>();
-  private readonly options: QuotaServiceOptions;
+  private readonly repository: QuotaRepository;
+  private readonly options: Omit<QuotaServiceOptions, 'repository'>;
 
-  constructor(options: QuotaServiceOptions = {}) {
+  constructor(options: QuotaServiceOptions) {
+    this.repository = options.repository;
     this.options = options;
   }
 
@@ -46,32 +44,24 @@ export class QuotaService {
     return this.options.now?.() ?? new Date();
   }
 
-  private totalFor(plan: PlanId): number {
-    if (plan === 'free') return this.options.freeMonthly ?? QUOTA_PLANS.free.monthlyPoints;
-    return this.options.proMonthly ?? QUOTA_PLANS.pro.monthlyPoints;
-  }
-
-  private getOrCreate(userId: string): QuotaAccount {
-    const existing = this.accounts.get(userId);
+  private accountContext(userId: string): {
+    userId: string;
+    periodStart: Date;
+    periodEnd: Date;
+    freeTotal: number;
+    proTotal: number;
+  } {
     const period = monthPeriod(this.now());
-    if (existing && existing.periodStart.getTime() === period.start.getTime()) {
-      return existing;
-    }
-    const plan: PlanId = existing?.plan ?? 'free';
-    const account: QuotaAccount = {
+    return {
       userId,
-      plan,
-      total: this.totalFor(plan),
-      used: 0,
       periodStart: period.start,
       periodEnd: period.end,
+      freeTotal: this.options.freeMonthly ?? QUOTA_PLANS.free.monthlyPoints,
+      proTotal: this.options.proMonthly ?? QUOTA_PLANS.pro.monthlyPoints,
     };
-    this.accounts.set(userId, account);
-    return account;
   }
 
-  getSummary(userId: string): QuotaSummary {
-    const account = this.getOrCreate(userId);
+  private toSummary(account: QuotaAccountRecord): QuotaSummary {
     const remaining = Math.max(0, account.total - account.used);
     return {
       userId: account.userId,
@@ -85,11 +75,30 @@ export class QuotaService {
     };
   }
 
-  /** 发送前校验：余额不足阻断；余额低于预估上限要求显式确认。 */
-  assertCanSpend(userId: string, modelId: BuiltinModelId, confirmEstimate: boolean): void {
-    const account = this.getOrCreate(userId);
+  async getSummary(userId: string): Promise<QuotaSummary> {
+    const account = await this.repository.getOrCreateAccount(this.accountContext(userId));
+    return this.toSummary(account);
+  }
+
+  /** 发送前校验：余额不足阻断；余额低于预估上限要求显式确认；预估本身写入账本审计。 */
+  async assertCanSpend(
+    userId: string,
+    modelId: BuiltinModelId,
+    confirmEstimate: boolean,
+    options: { refId?: string } = {},
+  ): Promise<void> {
+    const account = await this.repository.getOrCreateAccount(this.accountContext(userId));
     const remaining = Math.max(0, account.total - account.used);
     const estimate = getBuiltinModel(modelId).estimate;
+
+    await this.repository.appendLedger({
+      userId,
+      periodStart: account.periodStart,
+      delta: 0,
+      reason: 'estimate',
+      refId: options.refId ?? null,
+      meta: { modelId, estimate, plan: account.plan, remaining, confirmEstimate },
+    });
 
     if (remaining < estimate.min) {
       throw new AppError(ERROR_CODES.QUOTA_EXHAUSTED, '内置额度不足，请切换自有模型或升级 Pro', {
@@ -113,18 +122,42 @@ export class QuotaService {
   }
 
   /** 完成后实扣，封顶为当前剩余额度，保证不出现负数；返回实扣点数与最新额度。 */
-  charge(userId: string, points: number): { charged: number; summary: QuotaSummary } {
-    const account = this.getOrCreate(userId);
-    const remaining = Math.max(0, account.total - account.used);
-    const actual = Math.max(0, Math.min(points, remaining));
-    account.used += actual;
-    return { charged: actual, summary: this.getSummary(userId) };
+  async charge(
+    userId: string,
+    points: number,
+    options: { refId?: string; reason?: 'charge' | 'stop' } = {},
+  ): Promise<{ charged: number; summary: QuotaSummary }> {
+    const result = await this.repository.applyCharge({
+      ...this.accountContext(userId),
+      points,
+      reason: options.reason ?? 'charge',
+      refId: options.refId ?? null,
+    });
+    return { charged: result.charged, summary: this.toSummary(result.account) };
   }
 
-  setPlan(userId: string, plan: PlanId): QuotaSummary {
-    const account = this.getOrCreate(userId);
-    account.plan = plan;
-    account.total = this.totalFor(plan);
-    return this.getSummary(userId);
+  /** 失败不扣额度，但记录 0 扣流水便于审计。 */
+  async recordFailure(
+    userId: string,
+    options: { refId?: string; meta?: Record<string, unknown> } = {},
+  ): Promise<void> {
+    const account = await this.repository.getOrCreateAccount(this.accountContext(userId));
+    await this.repository.appendLedger({
+      userId,
+      periodStart: account.periodStart,
+      delta: 0,
+      reason: 'failure',
+      refId: options.refId ?? null,
+      meta: options.meta ?? null,
+    });
+  }
+
+  async listLedger(userId: string, options?: { limit?: number }): Promise<QuotaLedgerRecord[]> {
+    return this.repository.listLedger(userId, options);
+  }
+
+  async setPlan(userId: string, plan: PlanId): Promise<QuotaSummary> {
+    const account = await this.repository.setPlan({ ...this.accountContext(userId), plan });
+    return this.toSummary(account);
   }
 }

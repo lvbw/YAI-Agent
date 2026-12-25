@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { CreateShareRequestSchema, ERROR_CODES, type CreateShareResponse } from '@yai/shared';
 import type { Env } from '../env';
 import { AppError } from '../lib/errors';
+import { getUserId } from '../lib/user';
 import type { ShareService } from '../modules/shares/share.service';
 
 /**
@@ -27,7 +28,7 @@ export function registerShareRoutes(
       });
     }
 
-    const snapshot = deps.shares.create(parsed.data);
+    const snapshot = await deps.shares.create(parsed.data, { userId: getUserId(request) });
     const base = deps.env.SHARE_WEB_BASE_URL.replace(/\/+$/, '');
     const response: CreateShareResponse = {
       token: snapshot.token,
@@ -45,7 +46,7 @@ export function registerShareRoutes(
 
   app.delete('/api/v1/shares/:token', async (request, reply) => {
     const { token } = request.params as { token: string };
-    deps.shares.revoke(token);
+    await deps.shares.revoke(token);
     reply.code(204).send();
   });
 }
