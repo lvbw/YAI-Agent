@@ -3,8 +3,13 @@ import {
   AuthVerifyRequestSchema,
   BuiltinChatRequestSchema,
   ChatStreamEventSchema,
+  CreateSessionRequestSchema,
+  CreateShareRequestSchema,
+  ListMessagesQuerySchema,
+  ListSessionsQuerySchema,
   SubscriptionRestoreRequestSchema,
   SubscriptionVerifyRequestSchema,
+  UpdateSessionRequestSchema,
   UploadPresignRequestSchema,
   consumeSseStream,
   type Artifact,
@@ -14,17 +19,27 @@ import {
   type AuthVerifyRequest,
   type BuiltinChatRequest,
   type ChatStreamEvent,
+  type CreateSessionRequest,
+  type CreateShareRequest,
+  type CreateShareResponse,
   type DocumentDetailResponse,
   type DocumentListResponse,
   type FetchLike,
   type GuestSessionResponse,
+  type ListMessagesQuery,
+  type ListSessionsQuery,
   type QuotaLedgerResponse,
   type QuotaSummary,
+  type SessionListResponse,
+  type SessionMessagesResponse,
+  type SessionResponse,
+  type ShareListResponse,
   type SubscriptionRestoreRequest,
   type SubscriptionRestoreResponse,
   type SubscriptionStatusResponse,
   type SubscriptionVerifyRequest,
   type SubscriptionVerifyResponse,
+  type UpdateSessionRequest,
   type UploadCompleteResponse,
   type UploadPresignRequest,
   type UploadPresignResponse,
@@ -92,6 +107,15 @@ export class ServerClient {
 
   private endpoint(path: string): string {
     return `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+  }
+
+  private queryString(params: Record<string, string | number | undefined>): string {
+    const parts: string[] = [];
+    for (const [key, value] of Object.entries(params)) {
+      if (value === undefined) continue;
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+    }
+    return parts.length > 0 ? `?${parts.join('&')}` : '';
   }
 
   private async toApiError(response: Response): Promise<ApiError> {
@@ -241,8 +265,71 @@ export class ServerClient {
   }
 
   async getQuotaLedger(limit?: number): Promise<QuotaLedgerResponse> {
-    const query = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : '';
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+      throw new ApiError('INVALID_REQUEST', 'limit 需为 1–100 的整数', { status: 400 });
+    }
+    const query = this.queryString({ limit });
     return this.authorizedJson<QuotaLedgerResponse>(`/api/v1/quota/ledger${query}`, { method: 'GET' });
+  }
+
+  /** 跨设备会话列表：按更新时间倒序，可按智能体过滤；仅返回当前登录用户会话。 */
+  async listSessions(query: ListSessionsQuery = {}): Promise<SessionListResponse> {
+    const payload = this.validate(ListSessionsQuerySchema.safeParse(query));
+    const qs = this.queryString({ agentId: payload.agentId, limit: payload.limit });
+    return this.authorizedJson<SessionListResponse>(`/api/v1/sessions${qs}`, { method: 'GET' });
+  }
+
+  async createSession(input: CreateSessionRequest): Promise<SessionResponse> {
+    const payload = this.validate(CreateSessionRequestSchema.safeParse(input));
+    return this.authorizedJson<SessionResponse>('/api/v1/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getSessionMessages(sessionId: string, query: ListMessagesQuery = {}): Promise<SessionMessagesResponse> {
+    if (!sessionId.trim()) throw new ApiError('INVALID_REQUEST', '会话 id 不能为空', { status: 400 });
+    const payload = this.validate(ListMessagesQuerySchema.safeParse(query));
+    const qs = this.queryString({ limit: payload.limit });
+    return this.authorizedJson<SessionMessagesResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages${qs}`,
+      { method: 'GET' },
+    );
+  }
+
+  async updateSession(sessionId: string, input: UpdateSessionRequest): Promise<SessionResponse> {
+    if (!sessionId.trim()) throw new ApiError('INVALID_REQUEST', '会话 id 不能为空', { status: 400 });
+    const payload = this.validate(UpdateSessionRequestSchema.safeParse(input));
+    return this.authorizedJson<SessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    if (!sessionId.trim()) throw new ApiError('INVALID_REQUEST', '会话 id 不能为空', { status: 400 });
+    await this.authorizedJson<void>(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+  }
+
+  /** 我创建的只读分享列表（管理 / 撤销）。 */
+  async listShares(): Promise<ShareListResponse> {
+    return this.authorizedJson<ShareListResponse>('/api/v1/shares', { method: 'GET' });
+  }
+
+  async createShare(input: CreateShareRequest): Promise<CreateShareResponse> {
+    const payload = this.validate(CreateShareRequestSchema.safeParse(input));
+    return this.authorizedJson<CreateShareResponse>('/api/v1/shares', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async revokeShare(token: string): Promise<void> {
+    if (!token.trim()) throw new ApiError('INVALID_REQUEST', '分享 token 不能为空', { status: 400 });
+    await this.authorizedJson<void>(`/api/v1/shares/${encodeURIComponent(token)}`, { method: 'DELETE' });
   }
 
   /** 游客体验会话：不登录也可获得 1 次内置通用对话（令牌不持久化到服务端用户）。 */

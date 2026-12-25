@@ -40,6 +40,8 @@ export interface ChatMessageItem {
   steps?: TaskStep[];
   sources?: Source[];
   artifact?: Artifact;
+  /** 服务端产物引用 id（跨设备拉取时可能只有引用、没有完整产物内容）。 */
+  artifactId?: string;
   usage?: Usage;
   finishReason?: MessageFinishReason;
   status?: MessageStatus;

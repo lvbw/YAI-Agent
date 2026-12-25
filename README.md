@@ -45,7 +45,7 @@ pnpm dev:mobile
 验证与构建：
 
 ```bash
-pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（含移动端 42 个单测）
+pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（含移动端 51 个单测）
 pnpm build          # 服务端 tsup + Web next build
 pnpm --filter @yai/mobile test        # 移动端核心逻辑 + API 客户端单测（vitest）
 cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export  # 可选：仅验证 Metro 打包

@@ -106,7 +106,7 @@
 - 迁移：`apps/server/migrations/0004_iap_account.sql`（新增 `guest_sessions`；`subscriptions` 沿用 `0001_init.sql` 的 `user_id / plan / provider / original_transaction_id / expires_at / status`，收据与 `purchaseToken` 永不落库）。
 - 服务：`apps/server/src/modules/subscriptions/*`（`SubscriptionService` + 可插拔 `IapVerifier`）、`apps/server/src/modules/guest/guest.service.ts`、`apps/server/src/modules/conversations/conversation.service.ts`（会话归属与同步）、`apps/server/src/modules/shares/share.service.ts`（我的分享列表）。
 - 路由：`routes/subscriptions.ts`、`routes/sessions.ts`、`routes/auth.ts`（`/auth/guest`）、`routes/catalog.ts`（额度流水 + 权益同步）、`routes/chat.ts`（游客通道）、`routes/shares.ts`（`GET /shares`）。
-- 移动端：`ServerClient` 支持游客会话 / 游客对话 / 订阅校验 / 恢复购买 / 订阅状态 / 额度流水；`services/iapService.ts` 为可插拔 IAP 客户端（默认 mock 生成 `mock_iap:` 凭据，`EXPO_PUBLIC_IAP_MODE=live` 预留真实商店 SDK 入口并显式报错）；升级浮层与「我的」页接入模拟购买、恢复购买与 Pro 有效期展示；游客首次内置通用对话可直发，用完触发登录并自动继续。
+- 移动端：`ServerClient` 支持游客会话 / 游客对话 / 订阅校验 / 恢复购买 / 订阅状态 / 额度流水 / 会话列表与消息拉取（创建 / 修改 / 删除）/ 分享列表 / 创建 / 撤销，全部使用 `@yai/shared` 契约与 strict 入参校验；`services/iapService.ts` 为可插拔 IAP 客户端（默认 mock 生成 `mock_iap:` 凭据，`EXPO_PUBLIC_IAP_MODE=live` 预留真实商店 SDK 入口并显式报错）；升级浮层与「我的」页接入模拟购买、恢复购买与 Pro 有效期展示；游客首次内置通用对话可直发，用完触发登录并自动继续；账号页补齐跨设备历史拉取与合并（`core/sync.ts`，登录 / 启动 / 打开会话浮层自动同步 + 手动同步，加载 / 空 / 错误态）、额度流水页（`LedgerScreen`）、分享创建（会话浮层白名单构造）与我的分享管理页（`SharesScreen`，复制 / 打开 / 撤销，加载 / 空 / 错误态）。
 
 IAP 行为约定：
 - **可插拔 provider**（`IAP_MODE=mock|live`，默认 `mock`，mock 零外部依赖）：
@@ -271,7 +271,7 @@ testing 中重复点击：忽略，不重复请求
 |----|--------|----------|------------|
 | A01 | 零配置首聊：≤3 次点击、≤60 秒收到首条流式回复，可停止 | mobile 启动 / 对话；server chat SSE | 已实现（服务端 + 移动端 UI；真机验收待做）：SSE 流式与停止计费、移动端对话页首聊 / 停止 / 重试；游客可领取 1 次体验令牌直接发送通用内置对话（0 扣费、不落账号资产），用完 / 切换研究、文档、自有模型或上传前触发验证码登录，登录后自动继续 |
 | A02 | 内置两档与额度：模型与消耗展示、进度同步、不足阻断并给自有 / 升级入口 | shared catalog；server quota；mobile 模型中心 | 已实现（服务端 + 移动端 UI；真机验收待做）：两档模型、预估 / 确认 / 实扣 / 402、启动 / 上下文条 / 消息 / 模型 / 我的额度同步、额度不足浮层（自有模型 / 升级 Pro）与预估确认 |
-| A03 | 停止、重试、历史：停止保留内容且不重复扣；重试不重复用户消息；重进历史仍在 | server chat；mobile；sessions 持久化 | 部分：移动端本机持久化历史、停止保留与部分计费、重新生成 / 重试不重复用户消息已实现；服务端 `GET/POST/PATCH/DELETE /api/v1/sessions` 与 `/sessions/:id/messages` 已提供并测试，移动端仍以本机历史为主、尚未接入跨设备拉取与冲突合并（详见 `docs/MOBILE-APP.md`） |
+| A03 | 停止、重试、历史：停止保留内容且不重复扣；重试不重复用户消息；重进历史仍在 | server chat；mobile；sessions 持久化 | 已实现（服务端 + 移动端；真机验收待做）：本机持久化历史、停止保留与部分计费、重新生成 / 重试不重复用户消息；移动端已接入 `GET /api/v1/sessions` + `/sessions/:id/messages` 跨设备拉取与幂等合并（保留本机 BYOK / 系统提示 / 未同步内容，登录 / 启动 / 会话浮层自动同步 + 手动同步，加载 / 空 / 错误重试），剩余边界见 `docs/MOBILE-APP.md` |
 | A04 | 研究任务：步骤、≥5 来源、带引用、可预览 / 导出 MD/PDF、可停止 / 重试、无来源不称已核实 | server `research` 管线；检索；导出 | 已实现（服务端 + 移动端 UI；真机验收待做）：真实检索 / 来源校验 / 注入防护 / 引用校验 / 产物 MD+PDF 导出；移动端步骤 / 来源 / 产物预览与导出；真实搜索与上游模型凭据联调待环境提供 |
 | A05 | 文档问答：≤20MB 索引、页码 / 段落引用可定位、无依据拒答、无文件引导 | server `document` 管线；上传 / 解析 / 索引；mobile | 已实现（服务端 + 移动端 UI；真机验收待做）：上传 / 解析（PDF 页码、Word/TXT 段落）/ 分块 / pgvector 检索 / 真实引用与拒答 / 失败重试；移动端文件选择、格式与大小前置拦截、状态 / 重试 / 无文件引导 / 引用原文定位；真实 embedding 凭据、真机文件选择与 OCR 待后续 |
 | B01 | 配置入口与表单：≤4 步、5 入口、自动预填、四字段可编辑 | mobile 配置页；shared presets | 已实现（移动端页面；真机验收待做）：启动 / 模型页 / 浮层 5 入口进入配置，自动预填、四字段可编辑、编辑已保存模型不回显明文 Key |
@@ -284,7 +284,7 @@ testing 中重复点击：忽略，不重复请求
 | B08 | 本地 Ollama：默认本机端点、免 Key 测试成功并可保存、数据去向显示本机 | shared presets / validation；mobile | 部分：预设、免 Key 校验 / 测试单测、移动端数据去向 / 保存与删除流程已实现；真机局域网连通性与 Android 明文配置待验证 |
 | C01 | 智能体切换：三个 P0 可切、独立会话、模型全局、研究默认联网、文档带文件、写作禁用、生成中禁止 | shared agents；server runtime；mobile | 已实现（移动端状态 + UI；真机验收待做）：三 P0 可切、每智能体独立会话（支持多会话切换）、模型全局、研究默认联网、文档带文件范围、P1 禁用、生成中禁止 |
 | C02 | 数据与隐私：上下文条显示去向、导出（不含 Key）、删除全部本地数据、默认不训练 | mobile；server；docs | 已实现（移动端；真机分享待验收）：上下文条 / 我的显示去向、导出 JSON（对话 / 模型元数据 / 产物，不含 Key）、删除全部本地数据二次确认并清除密钥与会话令牌、默认不训练说明 |
-| C03 | 分享与只读页：只读链接 / 图片、隐藏敏感、不可编辑、撤销失效 | server shares；web `/s/[token]` | 已实现（创建 / 读取 / 撤销 / 只读页；图片分享、隐藏附件开关与移动端分享 UI 待做） |
+| C03 | 分享与只读页：只读链接 / 图片、隐藏敏感、不可编辑、撤销失效 | server shares；web `/s/[token]` | 已实现（创建 / 读取 / 撤销 / 只读页 + 移动端整段会话只读分享创建与「我的分享」列表 / 复制 / 打开 / 撤销；图片分享、隐藏附件开关与单条消息分享待做） |
 | C04 | 游客 / 登录 / Pro：游客 1 次内置对话、触发登录、IAP 权益、恢复购买、BYOK 仍免费 | auth；subscriptions；quota | 已实现（mock IAP + 本地验证；真实商店 / 真机待验收）：验证码登录 / 刷新 / 登出、Bearer 鉴权与 401/403；游客 1 次内置通用对话（服务端原子扣减 + 移动端游客通道 / 用完引导登录）；IAP 收据校验（Apple verifyReceipt / Google subscriptionsv2 / mock provider）、恢复购买、同交易归属冲突 409、Pro 权益 / 额度更新（幂等，仅套餐变化写 adjust）、到期降级 Free、额度流水；移动端模拟购买 / 恢复购买 / Pro 有效期展示。真实商店凭据与沙箱、移动端真实 IAP SDK 与真机结算待验证 |
 
 ## 6. 待定项与默认推进
@@ -335,14 +335,15 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 - 此前真实 HTTP 冒烟仍保持：`/healthz`、验证码登录 → Bearer `/api/v1/quota`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 创建 / 公开读取 / 非本人 403 / 撤销 410 与 Web `/s/[token]` 渲染；预签名上传 TXT → 文档问答 / 拒答 → 研究产物 MD / PDF 导出。
 - 外部依赖边界：Tavily / SearXNG / OpenAI 兼容 embedding / 上游模型 / **IAP（Apple verifyReceipt / Google subscriptionsv2）** 在无真实凭据情况下均以本地 mock 或本地 HTTP 替身验证协议、错误映射、超时与中止；真实凭据下的厂商兼容性、商店沙箱与生成质量待环境提供后验证。S3 对象存储驱动、扫描件 OCR、固定维度后的向量索引待后续接入。
 - `apps/mobile`（2026-12-25，详见 [MOBILE-APP.md](./MOBILE-APP.md)）：
-  - `tsc --noEmit` 通过；**42 个单测**（`core.test.ts` 21 个：原 19 个 + 游客会话解析 / 过期与次数判断、mock 购买负载时长 / 白名单解析 / 权益有效期文案；`serverClient.test.ts` 21 个：原 17 个 + 领取游客会话 / 游客令牌对话不写登录态、401 `GUEST_CHAT_EXHAUSTED` 保留错误码、订阅校验 / 恢复 / 状态 / 额度流水、strict 拦截 apiKey、订阅错误映射）。
-  - `expo export --platform ios` 成功产出 Metro bundle（777 modules）。
+  - `tsc --noEmit` 通过；**51 个单测**（`core.test.ts` 21 个：原 19 个 + 游客会话解析 / 过期与次数判断、mock 购买负载时长 / 白名单解析 / 权益有效期文案；`account.test.ts` 7 个：跨设备会话 / 消息合并与幂等、本地流式占位升级、本地 BYOK / 系统提示 / 附件 / 产物保留、同步状态文案、`artifactId` 持久化归一化、额度流水 helper、分享状态 / 生命周期与白名单分享请求；`serverClient.test.ts` 23 个：原 21 个 + 跨设备会话列表 / 消息 / 创建 / 修改 / 删除与 query strict 校验、分享列表 / 创建 / 撤销与白名单 strict 校验 / 403 映射、额度流水 limit 1–100 校验）。
+  - `expo export --platform ios --output-dir /tmp/yai-mobile-export` 成功产出 Metro bundle（782 modules，2.6MB）。
+  - 全仓 `pnpm check` 通过：shared 25 + mobile 51 + server 100 单测通过，10 个 Postgres 集成测试因未设置 `TEST_DATABASE_URL` 跳过；typecheck 全通过。
   - 此前真实服务端客户端联调冒烟保持：验证码登录 → 额度 → 通用 SSE → TXT 上传 / 索引 / 文档问答 → 研究 → MD / PDF 导出 → 登出后 401。
-  - **环境限制**：本环境无 iOS / Android 模拟器或真机，未做真机 UI 验收；Keychain / Keystore 读写、系统文件选择、系统分享 / 剪贴板、`expo/fetch` 原生流式中止、Android 局域网明文配置仅通过类型检查 / 打包 / 注入 fetch 单测验证，待真机验收。移动端 IAP 默认为本地模拟购买（`EXPO_PUBLIC_IAP_MODE=mock`），真实商店 SDK / 真机结算未接入；服务端会话列表 / 消息、分享列表、额度流水与订阅接口已提供，但移动端跨设备历史拉取 / 冲突合并与额度流水 UI 尚未接入（当前历史为本机持久化 + 对话写入云端）。
+  - **环境限制**：本环境无 iOS / Android 模拟器或真机，未做真机 UI 验收；Keychain / Keystore 读写、系统文件选择、系统分享 / 剪贴板、`Linking.openURL`、`expo/fetch` 原生流式中止、Android 局域网明文配置仅通过类型检查 / 打包 / 注入 fetch 单测验证，待真机验收。移动端 IAP 默认为本地模拟购买（`EXPO_PUBLIC_IAP_MODE=mock`），真实商店 SDK / 真机结算未接入；本轮新增的跨设备历史合并、额度流水页、我的分享页与会话分享入口通过 typecheck / 单测 / Metro 打包验证，未连接真实 Postgres 服务端做端到端 UI 联调（服务端账号接口已有既有 19/19 HTTP 冒烟）。
 
 ## 8. 下一里程碑 Definition of Done（Phase 2）
 
-> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403、游客 1 次内置通用对话已完成（防刷限流暂为进程内实现）。内置模型真实上游网关已接入（`YAI_MODEL_MODE=upstream`，含配置校验、流式解析、错误映射、首包 / 流空闲超时与重试；已用本地 mock upstream 验证协议与流式链路，真实 `YAI_CLOUD_*` 凭据联调待环境提供）。**第 3 项研究 / 文档真实管线已完成服务端实现**（见 2.4.2 与 ADR-0002）：研究 ≥5 来源校验 / 注入防护 / 引用可追溯 / 产物 MD+PDF 导出、文档上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答，mock 模式零外部依赖可用；本地 PostgreSQL 17 + pgvector 集成验证通过；真实搜索 / embedding / 上游模型凭据联调、对象存储 S3 驱动仍待后续。**第 4 项移动端已完成代码实现**（见 [MOBILE-APP.md](./MOBILE-APP.md)）：6 页面 + 登录页 + 浮层（模型 / 智能体 / 升级 / 额度不足 / 会话 / 确认 / 引用定位 / 产物预览），验证码登录与 401 refresh、会话切换、Key 保存与删除、额度展示与浮层、文档上传与引用定位、研究产物导出、数据导出与删除；42 个单测 + iOS Metro 打包通过；**真机 / 模拟器 UI 与原生 Keychain / 文件选择 / 分享尚未运行验证**。**第 5 项 IAP 与账号能力已完成（见 2.3）**：Apple verifyReceipt / Google subscriptionsv2 / mock 可插拔 provider、收据校验、恢复购买、同交易归属冲突 409、Pro 权益与额度更新（幂等 + 到期降级 + adjust 流水）、游客 1 次内置通用对话、会话云同步 CRUD / 消息、我的分享列表、额度流水；移动端模拟购买 / 恢复购买 / Pro 有效期与游客首聊接入；**真实商店凭据 / 沙箱、移动端真实 IAP SDK / 真机结算、Apple App Store Server API 迁移待后续**。剩余：移动端跨设备历史拉取 / 额度流水 / 分享 UI、Redis 限流与任务队列、S3 驱动、AC 真机逐条验收。
+> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403、游客 1 次内置通用对话已完成（防刷限流暂为进程内实现）。内置模型真实上游网关已接入（`YAI_MODEL_MODE=upstream`，含配置校验、流式解析、错误映射、首包 / 流空闲超时与重试；已用本地 mock upstream 验证协议与流式链路，真实 `YAI_CLOUD_*` 凭据联调待环境提供）。**第 3 项研究 / 文档真实管线已完成服务端实现**（见 2.4.2 与 ADR-0002）：研究 ≥5 来源校验 / 注入防护 / 引用可追溯 / 产物 MD+PDF 导出、文档上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答，mock 模式零外部依赖可用；本地 PostgreSQL 17 + pgvector 集成验证通过；真实搜索 / embedding / 上游模型凭据联调、对象存储 S3 驱动仍待后续。**第 4 项移动端已完成代码实现**（见 [MOBILE-APP.md](./MOBILE-APP.md)）：6 页面 + 登录页 + 浮层（模型 / 智能体 / 升级 / 额度不足 / 会话 / 确认 / 引用定位 / 产物预览），验证码登录与 401 refresh、会话切换、Key 保存与删除、额度展示与浮层、文档上传与引用定位、研究产物导出、数据导出与删除；账号页补齐跨设备历史拉取与合并、额度流水、分享创建与管理；51 个单测 + iOS Metro 打包通过；**真机 / 模拟器 UI 与原生 Keychain / 文件选择 / 分享尚未运行验证**。**第 5 项 IAP 与账号能力已完成（见 2.3）**：Apple verifyReceipt / Google subscriptionsv2 / mock 可插拔 provider、收据校验、恢复购买、同交易归属冲突 409、Pro 权益与额度更新（幂等 + 到期降级 + adjust 流水）、游客 1 次内置通用对话、会话云同步 CRUD / 消息、我的分享列表、额度流水；移动端模拟购买 / 恢复购买 / Pro 有效期、游客首聊、跨设备历史拉取与合并、额度流水页、整段会话只读分享创建与「我的分享」管理（加载 / 空 / 错误态）已接入；**真实商店凭据 / 沙箱、移动端真实 IAP SDK / 真机结算、Apple App Store Server API 迁移待后续**。剩余：历史同步分页与本地变更回传 / 删除同步、分享图片与隐藏附件开关、Redis 限流与任务队列、S3 驱动、AC 真机逐条验收。
 
 1. Postgres 仓储替换内存实现（会话、消息、额度账本、分享、附件、文档块）；Redis 限流 / 任务队列。
 2. 登录（验证码）替换 `x-user-id`；分享创建 / 撤销加鉴权与归属校验；游客限制。

@@ -25,7 +25,9 @@ import {
   type GuestSessionResponse,
   type ModelRef,
   type ProviderId,
+  type QuotaLedgerResponse,
   type QuotaSummary,
+  type ShareListResponse,
   type Source,
   type SubscriptionEntitlement,
 } from '@yai/shared';
@@ -34,6 +36,13 @@ import { ApiError, isAbortError } from '../api/errors';
 import { ServerClient, type AuthStore, type StreamChatHandlers } from '../api/serverClient';
 import { validatePickedDocument } from '../core/attachments';
 import { buildConversationMarkdown, buildExportBundle, serializeExportBundle } from '../core/export';
+import { buildShareRequestFromSession } from '../core/shares';
+import {
+  createHistorySyncState,
+  mergeRemoteHistory,
+  type HistorySyncState,
+  type RemoteSessionBundle,
+} from '../core/sync';
 import { buildByokHistory } from '../core/history';
 import { createId } from '../core/ids';
 import { agentDefaultBuiltinId, resolveModel, sameModelRef } from '../core/models';
@@ -82,6 +91,7 @@ import { clearAppState, loadAppState, saveAppState } from '../storage/localStore
 import { streamChatOnDevice } from '../providers/directClient';
 
 export type ScreenName = 'launch' | 'chat' | 'agents' | 'models' | 'me';
+export type AccountPage = 'ledger' | 'shares' | null;
 
 export type SheetState =
   | { type: 'model'; returnTo?: ScreenName }
@@ -124,6 +134,8 @@ export interface AppController {
   subscriptionBusy: boolean;
   iapMode: 'mock' | 'live';
   screen: ScreenName;
+  accountPage: AccountPage;
+  historySync: HistorySyncState;
   sheet: SheetState;
   configTarget: { modelId?: string } | null;
   login: { reason?: string } | null;
@@ -135,8 +147,17 @@ export interface AppController {
   streaming: boolean;
   uploading: boolean;
   exporting: boolean;
+  sharing: boolean;
   apiBaseUrl: string;
   navigate: (screen: ScreenName) => void;
+  openAccountPage: (page: Exclude<AccountPage, null>) => void;
+  closeAccountPage: () => void;
+  syncHistory: () => void;
+  fetchQuotaLedger: (limit?: number) => Promise<QuotaLedgerResponse>;
+  fetchShares: () => Promise<ShareListResponse>;
+  askRevokeShare: (token: string, title: string, onRevoked?: () => void) => void;
+  copyShareLink: (url: string) => void;
+  shareCurrentConversation: () => void;
   openSheet: (sheet: SheetState) => void;
   closeSheet: () => void;
   openConfig: (modelId?: string) => void;
@@ -222,6 +243,9 @@ export function useAppController(): AppController {
   const [subscription, setSubscription] = useState<SubscriptionEntitlement | null>(null);
   const [subscriptionBusy, setSubscriptionBusy] = useState(false);
   const [screen, setScreen] = useState<ScreenName>('launch');
+  const [accountPage, setAccountPage] = useState<AccountPage>(null);
+  const [historySync, setHistorySync] = useState<HistorySyncState>(() => createHistorySyncState());
+  const historySyncingRef = useRef(false);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [configTarget, setConfigTarget] = useState<{ modelId?: string } | null>(null);
   const [login, setLogin] = useState<{ reason?: string } | null>(null);
@@ -236,6 +260,8 @@ export function useAppController(): AppController {
   const [uploading, setUploading] = useState(false);
   const uploadingRef = useRef(false);
   const [exporting, setExporting] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const sharingRef = useRef(false);
   const pendingAuthActionRef = useRef<null | (() => void | Promise<void>)>(null);
 
   const updateState = useCallback((updater: (current: AppState) => AppState): AppState => {
@@ -278,6 +304,8 @@ export function useAppController(): AppController {
         onAuthCleared: () => {
           authRef.current = null;
           setAuth(null);
+          setAccountPage(null);
+          setHistorySync(createHistorySyncState());
           setLogin({ reason: '登录已过期，请重新登录' });
         },
       }),
@@ -325,6 +353,61 @@ export function useAppController(): AppController {
     }
   }, [client, applyQuota]);
 
+  /** 拉取云端会话与消息并合并进本机历史（跨设备）；不删除本地未同步对话。 */
+  const syncHistory = useCallback(async () => {
+    if (!authRef.current || historySyncingRef.current) return;
+    historySyncingRef.current = true;
+    setHistorySync((current) => ({ ...current, status: 'loading', error: null }));
+    try {
+      const listed = await client.listSessions({ limit: 100 });
+      const fetched = await Promise.all(
+        listed.sessions.map(async (session) => {
+          try {
+            const detail = await client.getSessionMessages(session.id, { limit: 200 });
+            return { session: detail.session, messages: detail.messages } satisfies RemoteSessionBundle;
+          } catch (error) {
+            // 会话在列表中后、拉取前被删除：跳过该会话，不影响其他历史。
+            if (error instanceof ApiError && error.status === 404) return null;
+            throw error;
+          }
+        }),
+      );
+      const bundles = fetched.filter((item): item is RemoteSessionBundle => item !== null);
+      let stats = {
+        remoteSessions: bundles.length,
+        addedSessions: 0,
+        updatedSessions: 0,
+        addedMessages: 0,
+        updatedMessages: 0,
+        skippedSessions: 0,
+      };
+      updateState((current) => {
+        const merged = mergeRemoteHistory(current, bundles);
+        stats = merged.stats;
+        return merged.state;
+      });
+      setHistorySync({
+        status: 'success',
+        lastSyncedAt: new Date().toISOString(),
+        remoteSessions: stats.remoteSessions,
+        addedSessions: stats.addedSessions,
+        updatedSessions: stats.updatedSessions,
+        addedMessages: stats.addedMessages,
+        updatedMessages: stats.updatedMessages,
+        error: null,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setHistorySync((current) => ({ ...current, status: 'idle', error: null }));
+        return;
+      }
+      const message = error instanceof Error ? error.message : '同步失败，请重试';
+      setHistorySync((current) => ({ ...current, status: 'error', error: message }));
+    } finally {
+      historySyncingRef.current = false;
+    }
+  }, [client, updateState]);
+
   function updateGuestSession(next: GuestSessionResponse | null) {
     guestSessionRef.current = next;
     setGuestSession(next);
@@ -366,12 +449,13 @@ export function useAppController(): AppController {
       if (savedAuth) {
         void refreshQuota();
         void refreshSubscription();
+        void syncHistory();
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshQuota, refreshSubscription]);
+  }, [refreshQuota, refreshSubscription, syncHistory]);
 
   // 本机数据持久化（防抖；只保存白名单归一化后的安全字段）
   useEffect(() => {
@@ -404,11 +488,87 @@ export function useAppController(): AppController {
       return;
     }
     if (next?.type === 'upgrade' && authRef.current) void refreshSubscription();
+    if (next?.type === 'sessions' && authRef.current) void syncHistory();
     setSheet(next);
   }
 
   function closeSheet() {
     setSheet(null);
+  }
+
+  function openAccountPage(page: Exclude<AccountPage, null>) {
+    const reason = page === 'ledger' ? '登录后查看额度流水与扣费明细' : '登录后管理只读分享链接与撤销';
+    if (!requireLogin(reason, () => setAccountPage(page))) return;
+    setAccountPage(page);
+  }
+
+  function closeAccountPage() {
+    setAccountPage(null);
+  }
+
+  async function fetchQuotaLedger(limit?: number): Promise<QuotaLedgerResponse> {
+    if (!authRef.current) throw new ApiError('UNAUTHORIZED', '请先登录后查看额度流水', { status: 401 });
+    return client.getQuotaLedger(limit);
+  }
+
+  async function fetchShares(): Promise<ShareListResponse> {
+    if (!authRef.current) throw new ApiError('UNAUTHORIZED', '请先登录后管理分享', { status: 401 });
+    return client.listShares();
+  }
+
+  function copyShareLink(url: string) {
+    void copyText(url)
+      .then(() => showToast('已复制分享链接'))
+      .catch(() => showToast('复制失败', 'warn'));
+  }
+
+  function askRevokeShare(token: string, title: string, onRevoked?: () => void) {
+    if (!requireLogin('登录后撤销分享链接', () => askRevokeShare(token, title, onRevoked))) return;
+    setConfirm({
+      title: '撤销分享链接？',
+      message: `撤销「${title}」后，访客将无法继续访问该只读链接，且无法恢复；已复制出去的链接同样失效。`,
+      confirmText: '撤销分享',
+      danger: true,
+      onConfirm: async () => {
+        await client.revokeShare(token);
+        showToast('已撤销分享链接');
+        onRevoked?.();
+      },
+    });
+  }
+
+  function shareCurrentConversation() {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再分享', 'warn');
+      return;
+    }
+    if (!requireLogin('登录后可生成只读分享链接', () => shareCurrentConversation())) return;
+    if (sharingRef.current) return;
+    const input = buildShareRequestFromSession(getCurrentSession(stateRef.current));
+    if (!input) {
+      showToast('当前会话还没有可分享的内容', 'warn');
+      return;
+    }
+    sharingRef.current = true;
+    setSharing(true);
+    void (async () => {
+      try {
+        const created = await client.createShare(input);
+        let copied = false;
+        try {
+          await copyText(created.url);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+        showToast(copied ? '已生成只读分享链接并复制到剪贴板' : '已生成只读分享链接，可在「我的 → 我的分享」查看');
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '生成分享链接失败，请重试', 'warn');
+      } finally {
+        sharingRef.current = false;
+        setSharing(false);
+      }
+    })();
   }
 
   function openConfig(modelId?: string) {
@@ -442,8 +602,10 @@ export function useAppController(): AppController {
     authRef.current = session;
     setAuth(session);
     setLogin(null);
+    setHistorySync(createHistorySyncState());
     void refreshQuota();
     void refreshSubscription();
+    void syncHistory();
     const pending = pendingAuthActionRef.current;
     pendingAuthActionRef.current = null;
     if (pending) {
@@ -472,6 +634,8 @@ export function useAppController(): AppController {
     authRef.current = null;
     setAuth(null);
     setSubscription(null);
+    setAccountPage(null);
+    setHistorySync(createHistorySyncState());
     updateState((current) => clearServerSessionBindings(setQuota(current, null)));
     showToast('已退出登录');
   }
@@ -1371,6 +1535,8 @@ export function useAppController(): AppController {
         setAuth(null);
         updateGuestSession(null);
         setSubscription(null);
+        setAccountPage(null);
+        setHistorySync(createHistorySyncState());
         const fresh = resetLocalState();
         updateState(() => fresh);
         setSheet(null);
@@ -1463,6 +1629,8 @@ export function useAppController(): AppController {
     subscriptionBusy,
     iapMode: iapClient.mode,
     screen,
+    accountPage,
+    historySync,
     sheet,
     configTarget,
     login,
@@ -1474,8 +1642,17 @@ export function useAppController(): AppController {
     streaming,
     uploading,
     exporting,
+    sharing,
     apiBaseUrl: API_BASE_URL,
     navigate,
+    openAccountPage,
+    closeAccountPage,
+    syncHistory: () => void syncHistory(),
+    fetchQuotaLedger,
+    fetchShares,
+    askRevokeShare,
+    copyShareLink,
+    shareCurrentConversation,
     openSheet,
     closeSheet,
     openConfig,
