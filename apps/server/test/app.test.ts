@@ -1,8 +1,12 @@
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AuthSessionResponse, ChatStreamEvent } from '@yai/shared';
 import { buildApp } from '../src/app';
 import type { Env } from '../src/env';
 import { createInMemoryRepositories } from './helpers/in-memory-repositories';
+
+const testStorageDir = path.join(os.tmpdir(), 'yai-agent-app-test-storage');
 
 function testEnv(overrides: Partial<Env> = {}): Env {
   return {
@@ -41,6 +45,33 @@ function testEnv(overrides: Partial<Env> = {}): Env {
     DATABASE_POOL_MAX: 10,
     DATABASE_IDLE_TIMEOUT_MS: 30_000,
     DATABASE_CONNECTION_TIMEOUT_MS: 10_000,
+    STORAGE_DRIVER: 'local',
+    YAI_STORAGE_DIR: testStorageDir,
+    PUBLIC_API_BASE_URL: '',
+    YAI_UPLOAD_URL_TTL_SECONDS: 900,
+    YAI_EMBEDDING_MODE: 'mock',
+    YAI_EMBEDDING_BASE_URL: '',
+    YAI_EMBEDDING_API_KEY: '',
+    YAI_EMBEDDING_MODEL: '',
+    YAI_EMBEDDING_DIMENSIONS: 384,
+    YAI_EMBEDDING_TIMEOUT_MS: 15_000,
+    YAI_EMBEDDING_BATCH_SIZE: 64,
+    YAI_SEARCH_MODE: 'mock',
+    YAI_SEARCH_BASE_URL: '',
+    YAI_SEARCH_API_KEY: '',
+    YAI_SEARCH_TIMEOUT_MS: 12_000,
+    YAI_FETCH_TIMEOUT_MS: 12_000,
+    YAI_FETCH_MAX_BYTES: 2 * 1024 * 1024,
+    YAI_FETCH_MAX_REDIRECTS: 3,
+    YAI_ALLOW_PRIVATE_FETCH: false,
+    YAI_RESEARCH_MIN_SOURCES: 5,
+    YAI_RESEARCH_MAX_SOURCES: 8,
+    YAI_RESEARCH_QUERY_LIMIT: 8,
+    YAI_DOCUMENT_TOP_K: 5,
+    YAI_DOCUMENT_MAX_DISTANCE: 0,
+    YAI_CHUNK_SIZE: 800,
+    YAI_CHUNK_OVERLAP: 100,
+    YAI_PDF_FONT_PATH: '',
     ...overrides,
   };
 }
@@ -102,6 +133,43 @@ async function chat(
     headers: bearer(token),
     payload,
   });
+}
+
+async function uploadDocument(
+  app: Awaited<ReturnType<typeof buildApp>>,
+  token: string,
+  input: { name: string; mime: string; content: string | Buffer; sessionId?: string },
+) {
+  const buffer = Buffer.isBuffer(input.content) ? input.content : Buffer.from(input.content, 'utf8');
+  const presign = await app.inject({
+    method: 'POST',
+    url: '/api/v1/uploads/presign',
+    headers: bearer(token),
+    payload: {
+      name: input.name,
+      mime: input.mime,
+      sizeBytes: buffer.length,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    },
+  });
+  expect(presign.statusCode).toBe(200);
+  const presignBody = presign.json() as {
+    attachment: { id: string };
+    upload: { url: string; headers: Record<string, string> };
+  };
+  const put = await app.inject({
+    method: 'PUT',
+    url: presignBody.upload.url,
+    headers: presignBody.upload.headers,
+    payload: buffer,
+  });
+  expect(put.statusCode).toBe(200);
+  const complete = await app.inject({
+    method: 'POST',
+    url: `/api/v1/uploads/${presignBody.attachment.id}/complete`,
+    headers: bearer(token),
+  });
+  return { attachmentId: presignBody.attachment.id, complete };
 }
 
 describe('catalog & health', () => {
@@ -498,8 +566,9 @@ describe('builtin chat SSE', () => {
     await app.close();
   });
 
-  it('guides users to add files and refuses when the document has no evidence', async () => {
-    const app = await buildApp({ env: testEnv(), logger: false, repositories: createInMemoryRepositories() });
+  it('guides users to add files, indexes uploads and refuses when the document has no evidence', async () => {
+    const repositories = createInMemoryRepositories();
+    const app = await buildApp({ env: testEnv(), logger: false, repositories });
     const session = await login(app, '13800000106');
 
     const noFiles = await chat(
@@ -519,19 +588,38 @@ describe('builtin chat SSE', () => {
     expect(noFilesText).toContain('添加');
     expect(noFilesEvents.find((event) => event.type === 'usage')).toMatchObject({ usage: { quotaCharged: 0 } });
 
+    const uploaded = await uploadDocument(app, session.token, {
+      name: '市场报告.txt',
+      mime: 'text/plain',
+      content: [
+        '2026 年 AI 助手市场呈现三个核心结论。',
+        '',
+        '第一，竞争焦点正从模型能力转向任务交付，报告把研究、文档、PPT、网站列为主要交付物。',
+        '',
+        '第二，移动端流量继续集中，2026 年 9 月中国 AI 原生 App 月活 5.46 亿，豆包 4.19 亿。',
+        '',
+        '第三，付费模式从单一会员转向额度池加 BYOK 兜底，Kimi、Chatbox、Cherry 都在用额度与点数承接 Agent 成本。',
+      ].join('\n'),
+    });
+    expect(uploaded.complete.statusCode).toBe(200);
+    expect(uploaded.complete.json()).toMatchObject({
+      document: { id: uploaded.attachmentId, status: 'ready', chunkCount: 4 },
+    });
+
     const refusal = await chat(
       app,
       {
         agentId: 'document',
         modelId: 'builtin-deep',
-        messages: [{ role: 'user', content: '报告里有没有营收数据？' }],
-        attachmentIds: ['file-1'],
+        messages: [{ role: 'user', content: '火星殖民地的营收数据是多少？' }],
+        attachmentIds: [uploaded.attachmentId],
       },
       session.token,
     );
     const refusalEvents = parseSse(refusal.body);
     expect(refusalEvents.find((event) => event.type === 'sources')).toBeUndefined();
     expect(refusalEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'refused' });
+    expect(refusalEvents.find((event) => event.type === 'usage')).toMatchObject({ usage: { quotaCharged: 4 } });
 
     const answer = await chat(
       app,
@@ -539,13 +627,19 @@ describe('builtin chat SSE', () => {
         agentId: 'document',
         modelId: 'builtin-deep',
         messages: [{ role: 'user', content: '总结 3 个核心结论' }],
-        attachmentIds: ['file-1'],
+        attachmentIds: [uploaded.attachmentId],
       },
       session.token,
     );
     const answerEvents = parseSse(answer.body);
     const sources = answerEvents.find((event) => event.type === 'sources');
-    expect(sources && sources.type === 'sources' ? sources.sources.every((source) => source.page) : false).toBe(true);
+    expect(sources && sources.type === 'sources' ? sources.sources.length : 0).toBeGreaterThan(0);
+    if (sources && sources.type === 'sources') {
+      expect(sources.sources.every((source) => source.paragraph && source.quote)).toBe(true);
+      expect(sources.sources.every((source) => source.attachmentId === uploaded.attachmentId)).toBe(true);
+    }
+    expect(answerEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' });
+    expect(answerEvents.find((event) => event.type === 'usage')).toMatchObject({ usage: { quotaCharged: 6 } });
     await app.close();
   });
 });

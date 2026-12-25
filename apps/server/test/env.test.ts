@@ -83,3 +83,87 @@ describe('loadEnv upstream config', () => {
     expect(() => loadEnv({ ...upstreamSource, YAI_UPSTREAM_TIMEOUT_MS: '0' })).toThrow();
   });
 });
+
+describe('loadEnv research & document pipeline config', () => {
+  it('defaults to local mock providers with zero external dependencies', () => {
+    const env = loadEnv({ NODE_ENV: 'test' });
+    expect(env).toMatchObject({
+      STORAGE_DRIVER: 'local',
+      YAI_EMBEDDING_MODE: 'mock',
+      YAI_EMBEDDING_DIMENSIONS: 384,
+      YAI_SEARCH_MODE: 'mock',
+      YAI_ALLOW_PRIVATE_FETCH: false,
+      YAI_RESEARCH_MIN_SOURCES: 5,
+      YAI_RESEARCH_MAX_SOURCES: 8,
+      YAI_DOCUMENT_TOP_K: 5,
+      YAI_DOCUMENT_MAX_DISTANCE: 0,
+      YAI_CHUNK_SIZE: 800,
+      YAI_CHUNK_OVERLAP: 100,
+    });
+  });
+
+  it('validates openai-compatible embedding configuration', () => {
+    expect(() => loadEnv({ NODE_ENV: 'test', YAI_EMBEDDING_MODE: 'openai-compatible' })).toThrow(
+      /YAI_EMBEDDING_BASE_URL.*YAI_EMBEDDING_MODEL/,
+    );
+    expect(() =>
+      loadEnv({
+        NODE_ENV: 'test',
+        YAI_EMBEDDING_MODE: 'openai-compatible',
+        YAI_EMBEDDING_BASE_URL: 'http://embed.example.com/v1',
+        YAI_EMBEDDING_API_KEY: 'k',
+        YAI_EMBEDDING_MODEL: 'm',
+      }),
+    ).toThrow(/https/);
+    expect(() =>
+      loadEnv({
+        NODE_ENV: 'test',
+        YAI_EMBEDDING_MODE: 'openai-compatible',
+        YAI_EMBEDDING_BASE_URL: 'https://embed.example.com/v1',
+        YAI_EMBEDDING_MODEL: 'm',
+      }),
+    ).toThrow(/YAI_EMBEDDING_API_KEY/);
+    expect(
+      loadEnv({
+        NODE_ENV: 'test',
+        YAI_EMBEDDING_MODE: 'openai-compatible',
+        YAI_EMBEDDING_BASE_URL: 'http://127.0.0.1:11434/v1',
+        YAI_EMBEDDING_MODEL: 'nomic-embed-text',
+        YAI_EMBEDDING_DIMENSIONS: '768',
+      }),
+    ).toMatchObject({ YAI_EMBEDDING_MODE: 'openai-compatible', YAI_EMBEDDING_DIMENSIONS: 768 });
+  });
+
+  it('validates tavily / searxng search configuration', () => {
+    expect(() => loadEnv({ NODE_ENV: 'test', YAI_SEARCH_MODE: 'tavily' })).toThrow(/YAI_SEARCH_API_KEY/);
+    expect(
+      loadEnv({ NODE_ENV: 'test', YAI_SEARCH_MODE: 'tavily', YAI_SEARCH_API_KEY: 'tvly-key' }).YAI_SEARCH_MODE,
+    ).toBe('tavily');
+    expect(() =>
+      loadEnv({
+        NODE_ENV: 'test',
+        YAI_SEARCH_MODE: 'tavily',
+        YAI_SEARCH_API_KEY: 'tvly-key',
+        YAI_SEARCH_BASE_URL: 'http://search.example.com',
+      }),
+    ).toThrow(/https/);
+    expect(() => loadEnv({ NODE_ENV: 'test', YAI_SEARCH_MODE: 'searxng' })).toThrow(/YAI_SEARCH_BASE_URL/);
+    expect(
+      loadEnv({
+        NODE_ENV: 'test',
+        YAI_SEARCH_MODE: 'searxng',
+        YAI_SEARCH_BASE_URL: 'http://127.0.0.1:8080',
+      }).YAI_SEARCH_MODE,
+    ).toBe('searxng');
+  });
+
+  it('rejects unsafe or inconsistent pipeline settings', () => {
+    expect(() =>
+      loadEnv({ NODE_ENV: 'production', AUTH_CODE_SECRET: 'secret', YAI_ALLOW_PRIVATE_FETCH: 'true' }),
+    ).toThrow(/YAI_ALLOW_PRIVATE_FETCH/);
+    expect(() => loadEnv({ NODE_ENV: 'test', YAI_CHUNK_SIZE: '200', YAI_CHUNK_OVERLAP: '200' })).toThrow(/YAI_CHUNK_OVERLAP/);
+    expect(() =>
+      loadEnv({ NODE_ENV: 'test', YAI_RESEARCH_MIN_SOURCES: '8', YAI_RESEARCH_MAX_SOURCES: '5' }),
+    ).toThrow(/YAI_RESEARCH_MIN_SOURCES/);
+  });
+});
