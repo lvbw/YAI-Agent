@@ -37,6 +37,19 @@ pnpm build          # 服务端 tsup + Web next build
 
 环境变量：复制 [.env.example](.env.example) 为 `.env`。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`，缺失会在启动时直接报错。
 
+容器镜像（构建上下文均为仓库根目录）：
+
+```bash
+docker build -f apps/server/Dockerfile -t yai-server:local .
+docker run --rm -p 8787:8787 -e CORS_ORIGINS=https://your-web-origin yai-server:local
+
+docker build -f apps/web/Dockerfile \
+  --build-arg NEXT_PUBLIC_API_BASE_URL=https://api.example.com -t yai-web:local .
+docker run --rm -p 3000:3000 yai-web:local
+```
+
+CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 执行 `pnpm install --frozen-lockfile`、`pnpm check`、`pnpm build`。
+
 ## 仓库结构
 
 ```

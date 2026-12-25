@@ -1,0 +1,33 @@
+# Git 与编辑器
+.git
+.gitignore
+.vscode
+.idea
+*.md
+LICENSE
+
+# 依赖与构建产物（镜像内重新安装 / 构建）
+node_modules
+**/node_modules
+.pnpm-store
+dist
+**/dist
+.next
+**/.next
+out
+**/out
+.expo
+**/.expo
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+# 环境变量与本地文件（密钥不进入镜像；.env.example 也不需要）
+.env
+.env.*
+*.log
+logs
+coverage
+**/coverage
+
+# CI 定义
+.github
