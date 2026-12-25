@@ -19,6 +19,8 @@ import { ModelsScreen } from './src/screens/ModelsScreen';
 import { MeScreen } from './src/screens/MeScreen';
 import { ConfigScreen } from './src/screens/ConfigScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
+import { LedgerScreen } from './src/screens/LedgerScreen';
+import { SharesScreen } from './src/screens/SharesScreen';
 
 const TABS: Array<{ id: ScreenName; label: string; mark: string }> = [
   { id: 'chat', label: '对话', mark: '聊' },
@@ -71,6 +73,18 @@ export default function App() {
               </Pressable>
             );
           })}
+        </View>
+      ) : null}
+
+      {controller.accountPage === 'ledger' ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+          <LedgerScreen controller={controller} />
+        </View>
+      ) : null}
+
+      {controller.accountPage === 'shares' ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+          <SharesScreen controller={controller} />
         </View>
       ) : null}
 

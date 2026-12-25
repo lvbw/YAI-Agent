@@ -1,8 +1,10 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { QUOTA_PLANS } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
+import { formatDateTime } from '../core/format';
 import { entitlementExpiryText } from '../core/iap';
 import { dataDestinationShort, dataDestinationText, resolveModel } from '../core/models';
+import { historySyncStatusText } from '../core/sync';
 import { quotaPercent, quotaPlanName, quotaSummaryLabel } from '../core/quota';
 import { colors, radius, spacing } from '../theme';
 import { Badge, Button, Card, ProgressBar, Screen, SectionLabel } from '../components/ui';
@@ -15,9 +17,12 @@ export function MeScreen({ controller }: { controller: AppController }) {
   const resolved = resolveModel(state, state.currentModel);
   const accountTitle = auth ? auth.user.phone ?? auth.user.email ?? '已登录账号' : '游客模式';
   const accountSub = auth
-    ? `${quotaPlanName(plan)} 计划 · 账号已登录，会话随对话同步`
+    ? `${quotaPlanName(plan)} 计划 · 账号已登录，会话与消息支持跨设备同步`
     : '游客模式 · 本地对话仅保存在本机，可体验 1 次内置通用对话';
   const destination = resolved.source === 'builtin' ? '内置模型 · YAI 云' : dataDestinationShort(state, state.currentModel);
+  const sync = controller.historySync;
+  const syncText = historySyncStatusText(sync, Boolean(auth));
+  const syncBusy = sync.status === 'loading';
 
   return (
     <Screen contentStyle={styles.content}>
@@ -94,6 +99,49 @@ export function MeScreen({ controller }: { controller: AppController }) {
           Free {QUOTA_PLANS.free.monthlyPoints} 点/月；Pro {QUOTA_PLANS.pro.monthlyPoints.toLocaleString()} 点/月（¥{QUOTA_PLANS.pro.priceCnyMonthly}/月，年付 ¥{QUOTA_PLANS.pro.priceCnyYearly}）。
         </Text>
       </Card>
+
+      <SectionLabel title="账号数据" hint="SYNC & LEDGER" />
+      <View style={styles.listCard}>
+        <Pressable
+          style={styles.listRow}
+          onPress={() => {
+            if (auth) controller.syncHistory();
+            else controller.openLogin('登录后拉取并合并其他设备的会话历史');
+          }}
+          disabled={syncBusy}
+        >
+          <View style={styles.flex}>
+            <Text style={styles.rowTitle}>跨设备历史</Text>
+            <Text style={[styles.rowSub, sync.status === 'error' && styles.errorText]}>{syncText}</Text>
+            {sync.lastSyncedAt && sync.status !== 'loading' ? (
+              <Text style={styles.rowSub}>上次同步：{formatDateTime(sync.lastSyncedAt)}</Text>
+            ) : null}
+          </View>
+          <View style={styles.rowAction}>
+            {syncBusy ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Text style={styles.rowValue}>{auth ? '同步' : '登录'}</Text>
+            )}
+          </View>
+        </Pressable>
+        <View style={styles.divider} />
+        <Pressable style={styles.listRow} onPress={() => controller.openAccountPage('ledger')}>
+          <View style={styles.flex}>
+            <Text style={styles.rowTitle}>额度流水</Text>
+            <Text style={styles.rowSub}>发送前预估、完成实扣、停止 / 失败与套餐调整记录</Text>
+          </View>
+          <Text style={styles.rowValue}>查看 ›</Text>
+        </Pressable>
+        <View style={styles.divider} />
+        <Pressable style={styles.listRow} onPress={() => controller.openAccountPage('shares')}>
+          <View style={styles.flex}>
+            <Text style={styles.rowTitle}>我的分享</Text>
+            <Text style={styles.rowSub}>管理只读分享链接，复制、打开或撤销（撤销后立即失效）</Text>
+          </View>
+          <Text style={styles.rowValue}>查看 ›</Text>
+        </Pressable>
+      </View>
 
       <SectionLabel title="数据与隐私" hint="TRUST" />
       <View style={styles.listCard}>
@@ -202,6 +250,8 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
   rowSub: { fontSize: 11, color: colors.muted, marginTop: 2, lineHeight: 16 },
   rowValue: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  rowAction: { minWidth: 36, alignItems: 'flex-end' },
+  errorText: { color: colors.danger },
   danger: { color: colors.danger },
   privacyCard: { marginTop: spacing.sm },
   privacyTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },

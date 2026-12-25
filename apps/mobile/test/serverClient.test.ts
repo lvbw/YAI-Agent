@@ -647,3 +647,158 @@ describe('ServerClient guest trial & IAP', () => {
     });
   });
 });
+
+describe('ServerClient cross-device sessions / ledger / shares', () => {
+  const summary = {
+    id: 'srv-1',
+    agentId: 'general' as const,
+    title: '云端会话',
+    createdAt: '2026-12-25T10:00:00.000Z',
+    updatedAt: '2026-12-25T10:00:05.000Z',
+  };
+  const message = {
+    id: 'm1',
+    sessionId: 'srv-1',
+    role: 'user' as const,
+    content: '你好',
+    modelSource: null,
+    modelLabel: null,
+    steps: null,
+    sources: null,
+    artifactId: null,
+    usage: null,
+    finishReason: null,
+    createdAt: '2026-12-25T10:00:00.000Z',
+  };
+
+  it('lists sessions, pulls messages and mutates sessions with strict query validation', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      const method = init?.method ?? 'GET';
+      if (url === `${base}/api/v1/sessions?agentId=general&limit=10` && method === 'GET') {
+        return jsonResponse(200, { sessions: [summary] });
+      }
+      if (url === `${base}/api/v1/sessions/srv-1/messages?limit=200` && method === 'GET') {
+        return jsonResponse(200, { session: summary, messages: [message] });
+      }
+      if (url === `${base}/api/v1/sessions` && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({ id: 'srv-new-1', agentId: 'general', title: '标题' });
+        return jsonResponse(201, { session: { ...summary, id: 'srv-new-1', title: '标题' } });
+      }
+      if (url === `${base}/api/v1/sessions/srv-1` && method === 'PATCH') {
+        expect(JSON.parse(String(init?.body))).toEqual({ title: '新标题' });
+        return jsonResponse(200, { session: { ...summary, title: '新标题' } });
+      }
+      if (url === `${base}/api/v1/sessions/srv-1` && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'missing' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const listed = await client.listSessions({ agentId: 'general', limit: 10 });
+    expect(listed.sessions[0]).toMatchObject({ id: 'srv-1', agentId: 'general', title: '云端会话' });
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+
+    const detail = await client.getSessionMessages('srv-1', { limit: 200 });
+    expect(detail.session.id).toBe('srv-1');
+    expect(detail.messages[0]).toMatchObject({ id: 'm1', role: 'user', content: '你好' });
+
+    const created = await client.createSession({ id: 'srv-new-1', agentId: 'general', title: '标题' });
+    expect(created.session.id).toBe('srv-new-1');
+    const updated = await client.updateSession('srv-1', { title: '新标题' });
+    expect(updated.session.title).toBe('新标题');
+    await expect(client.deleteSession('srv-1')).resolves.toBeUndefined();
+    expect(requests.map((item) => item.url.replace(base, ''))).toEqual([
+      '/api/v1/sessions?agentId=general&limit=10',
+      '/api/v1/sessions/srv-1/messages?limit=200',
+      '/api/v1/sessions',
+      '/api/v1/sessions/srv-1',
+      '/api/v1/sessions/srv-1',
+    ]);
+
+    // strict 契约校验：未知 query / 非法 limit / 额外字段在客户端即被拦截
+    await expect(client.listSessions({ agentId: 'general', apiKey: 'x' } as never)).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    await expect(client.listSessions({ limit: 0 })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(client.getSessionMessages('srv-1', { limit: 201 })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(client.createSession({ agentId: 'general', apiKey: 'x' } as never)).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    await expect(
+      client.updateSession('srv-1', { title: 'ok', extra: true } as never),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(client.getQuotaLedger(0)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(client.getQuotaLedger(101)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(5);
+  });
+
+  it('lists, creates and revokes shares with strict whitelist payloads and maps auth/ownership errors', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const shares = {
+      shares: [
+        {
+          token: 'tok-1',
+          url: 'https://share.example/s/tok-1',
+          title: '对话分享',
+          status: 'active',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          revokedAt: null,
+          expiresAt: null,
+        },
+      ],
+    };
+    let revokeAttempts = 0;
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      const method = init?.method ?? 'GET';
+      if (url === `${base}/api/v1/shares` && method === 'GET') return jsonResponse(200, shares);
+      if (url === `${base}/api/v1/shares` && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          title: '对话分享',
+          messages: [{ role: 'user', text: '你好' }],
+        });
+        return jsonResponse(201, {
+          token: 'tok-new',
+          url: 'https://share.example/s/tok-new',
+          createdAt: '2026-12-25T10:10:00.000Z',
+        });
+      }
+      if (url === `${base}/api/v1/shares/tok-1` && method === 'DELETE') {
+        revokeAttempts += 1;
+        if (revokeAttempts === 1) {
+          return jsonResponse(403, { error: { code: 'FORBIDDEN', message: '无权撤销该分享' } });
+        }
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'missing' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const listed = await client.listShares();
+    expect(listed.shares[0]).toMatchObject({ token: 'tok-1', status: 'active' });
+    const created = await client.createShare({ title: '对话分享', messages: [{ role: 'user', text: '你好' }] });
+    expect(created).toMatchObject({ token: 'tok-new', url: 'https://share.example/s/tok-new' });
+
+    await expect(client.revokeShare('tok-1')).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(client.revokeShare('tok-1')).resolves.toBeUndefined();
+    expect(requests.map((item) => item.url.replace(base, ''))).toEqual([
+      '/api/v1/shares',
+      '/api/v1/shares',
+      '/api/v1/shares/tok-1',
+      '/api/v1/shares/tok-1',
+    ]);
+
+    // strict 白名单：空消息、额外 apiKey 字段、空 token 均被拦截且不发请求
+    await expect(client.createShare({ title: '空', messages: [] })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(
+      client.createShare({
+        title: '含密钥',
+        messages: [{ role: 'user', text: 'hi' }],
+        apiKey: 'sk-should-not-be-sent',
+      } as never),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(client.revokeShare('   ')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(4);
+  });
+});

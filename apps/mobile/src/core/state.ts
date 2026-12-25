@@ -248,6 +248,7 @@ function sanitizeMessage(input: unknown, timestamp: string): ChatMessageItem | n
     ...(steps ? { steps } : {}),
     ...(sources ? { sources } : {}),
     ...(artifact ? { artifact } : {}),
+    ...(typeof record.artifactId === 'string' && record.artifactId ? { artifactId: record.artifactId } : {}),
     ...(usage ? { usage } : {}),
     ...(resolvedFinishReason ? { finishReason: resolvedFinishReason } : {}),
     status,

@@ -26,6 +26,7 @@ export interface ExportedMessage {
   steps?: TaskStep[];
   sources?: Source[];
   artifact?: Artifact;
+  artifactId?: string;
   usage?: Usage;
   finishReason?: ChatMessageItem['finishReason'];
   status?: ChatMessageItem['status'];
@@ -69,6 +70,7 @@ function exportMessage(message: ChatMessageItem): ExportedMessage {
   if (message.steps) result.steps = message.steps.map((step) => ({ ...step }));
   if (message.sources) result.sources = message.sources.map((source) => ({ ...source }));
   if (message.artifact) result.artifact = { ...message.artifact };
+  if (message.artifactId) result.artifactId = message.artifactId;
   if (message.usage) result.usage = { ...message.usage };
   if (message.finishReason) result.finishReason = message.finishReason;
   if (message.status) result.status = message.status;

@@ -22,6 +22,7 @@ import {
 import type { AppController } from '../hooks/useAppController';
 import { formatRelativeTime } from '../core/format';
 import { entitlementExpiryText } from '../core/iap';
+import { historySyncStatusText } from '../core/sync';
 import { formatEstimate, quotaPlanName } from '../core/quota';
 import { colors, radius, spacing } from '../theme';
 import { Badge, Button, Card, EmptyHint, Sheet } from './ui';
@@ -276,9 +277,44 @@ export function SessionSheet({ controller }: { controller: AppController }) {
   const currentId = controller.state.currentSessionId[agentId];
   const agent = getAgent(agentId);
   const now = Date.now();
+  const sync = controller.historySync;
+  const syncText = historySyncStatusText(sync, Boolean(controller.auth));
+  const syncBusy = sync.status === 'loading';
+  const currentSession = sessions.find((session) => session.id === currentId);
+  const canShare = Boolean(
+    currentSession?.messages.some(
+      (message) => (message.role === 'user' || message.role === 'assistant') && message.text.trim().length > 0,
+    ),
+  );
   return (
     <Sheet visible={visible} title={`会话 · ${agent.name}`} onClose={controller.closeSheet}>
       <Button title="＋ 新建会话" variant="secondary" onPress={controller.createNewSession} />
+      <View style={[styles.syncBox, sync.status === 'error' && styles.syncBoxError]}>
+        <View style={styles.flex}>
+          <Text style={styles.syncTitle}>跨设备历史同步</Text>
+          <Text style={[styles.optionSub, sync.status === 'error' && styles.syncErrorText]}>{syncText}</Text>
+        </View>
+        {controller.auth ? (
+          syncBusy ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Pressable
+              onPress={controller.syncHistory}
+              style={styles.syncButton}
+              accessibilityLabel={sync.status === 'error' ? '重试同步' : '同步云端历史'}
+            >
+              <Text style={styles.syncButtonText}>{sync.status === 'error' ? '重试' : '同步'}</Text>
+            </Pressable>
+          )
+        ) : (
+          <Pressable
+            onPress={() => controller.openLogin('登录后拉取并合并其他设备的会话历史')}
+            style={styles.syncButton}
+          >
+            <Text style={styles.syncButtonText}>登录</Text>
+          </Pressable>
+        )}
+      </View>
       <View style={styles.sessionList}>
         {sessions.map((session) => {
           const active = session.id === currentId;
@@ -295,6 +331,7 @@ export function SessionSheet({ controller }: { controller: AppController }) {
                 </Text>
                 <Text style={styles.optionSub} numberOfLines={1}>
                   {session.messages.length} 条消息 · {formatRelativeTime(session.updatedAt, now)}
+                  {session.serverSessionId ? ' · 已同步云端' : ' · 仅本机'}
                   {lastMessage ? ` · ${lastMessage.text.slice(0, 18)}` : ''}
                 </Text>
               </View>
@@ -322,9 +359,18 @@ export function SessionSheet({ controller }: { controller: AppController }) {
           style={styles.flex}
         />
       </View>
+      <Button
+        title={controller.sharing ? '正在生成分享链接…' : '分享当前对话（只读链接）'}
+        variant="secondary"
+        size="sm"
+        loading={controller.sharing}
+        disabled={!canShare || controller.sharing}
+        onPress={controller.shareCurrentConversation}
+        style={styles.mt}
+      />
       <View style={styles.noteBox}>
         <Text style={styles.noteText}>
-          每个智能体维护独立会话；模型为全局选择，切换模型不会丢失本会话上下文。历史保存在本机，并在对话时同步到账号。
+          每个智能体维护独立会话；模型为全局选择，切换模型不会丢失本会话上下文。登录后对话会同步到云端，打开本浮层或在「我的 → 跨设备历史」可拉取并合并其他设备的会话（本地自有模型对话与未同步内容保留）。分享链接仅含对话白名单内容，可在「我的 → 我的分享」复制或撤销。
         </Text>
       </View>
     </Sheet>
@@ -559,6 +605,29 @@ const styles = StyleSheet.create({
   feature: { fontSize: 13, color: colors.ink, lineHeight: 20 },
   quotaTitle: { fontSize: 16, fontWeight: '700', color: colors.ink, marginBottom: 4 },
   sessionList: { marginTop: spacing.md, gap: spacing.sm },
+  syncBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceMuted,
+  },
+  syncBoxError: { borderColor: colors.dangerSoft, backgroundColor: colors.dangerSoft },
+  syncTitle: { fontSize: 12, fontWeight: '700', color: colors.ink, marginBottom: 2 },
+  syncErrorText: { color: colors.danger },
+  syncButton: {
+    borderWidth: 1,
+    borderColor: colors.primary,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: colors.surface,
+  },
+  syncButtonText: { fontSize: 12, color: colors.primary, fontWeight: '700' },
   sessionItem: {
     flexDirection: 'row',
     alignItems: 'center',

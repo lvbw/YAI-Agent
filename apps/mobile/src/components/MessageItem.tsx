@@ -191,6 +191,12 @@ export function MessageItem({
             </View>
           ) : null}
 
+          {!message.artifact && message.artifactId ? (
+            <View style={styles.artifactCard}>
+              <Text style={styles.artifactMeta}>含云端产物引用（跨设备同步；可在生成设备预览或导出）</Text>
+            </View>
+          ) : null}
+
           {message.error ? (
             <View style={styles.errorCard}>
               <Text style={styles.errorTitle}>生成失败（未扣费）</Text>
