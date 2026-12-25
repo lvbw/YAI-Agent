@@ -7,7 +7,7 @@
 - **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
 - **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
 
-> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线、移动端完整页面与交互、IAP 与账号能力**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块、订阅、游客会话等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端已补齐启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的 6 页面 + 浮层，覆盖验证码登录、游客 1 次内置通用对话、会话切换、Key 保存与删除、额度浮层、文档上传与引用定位、研究产物导出、数据导出与删除、IAP 模拟购买 / 恢复购买与 Pro 有效期（详见 [移动端实现说明](docs/MOBILE-APP.md)；未在真机 / 模拟器运行，原生 Keychain、文件选择、分享与真实商店购买待设备验收）；第 5 项账号能力已实现订阅 / IAP 收据校验（Apple `verifyReceipt` / Google `subscriptionsv2` / 本地 mock 可插拔 provider）、恢复购买、Pro 权益与额度幂等更新 / 到期降级、游客 1 次内置通用对话、会话云同步 CRUD / 消息、我的分享列表与额度流水；真实商店凭据 / 沙箱与真机结算待后续。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md) 与 [ADR-0002](docs/ADR-0002-research-document-pipeline.md)。
+> 当前状态：**v1.0 可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线、移动端完整页面与交互、IAP 与账号能力**（2026-12-25）；**v1.1 个性化 P0 契约层 / 主题系统 / 提示词编排 / 服务端持久化与接口（P0-1 ~ P0-4）已落地**（`feat/v1.1-personalization-p0-core`，基线 `60186e8`），移动端个性化页面与入口（P0-5）留待下一任务，P1 记忆 / 自建智能体仅保留入口 / 验收映射、迁移表与 feature flag（默认关闭），详见 [ADR-0002-personalization-v1.1](docs/ADR-0002-personalization-v1.1.md)。服务端会话、消息、额度账本、分享、附件、文档块、订阅、游客会话等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端已补齐启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的 / 额度流水 / 我的分享 9 页面 + 浮层，覆盖验证码登录、游客 1 次内置通用对话、会话切换、Key 保存与删除、额度浮层、文档上传与引用定位、研究产物导出、数据导出与删除、IAP 模拟购买 / 恢复购买与 Pro 有效期（详见 [移动端实现说明](docs/MOBILE-APP.md)；未在真机 / 模拟器运行，原生 Keychain、文件选择、分享与真实商店购买待设备验收）；第 5 项账号能力已实现订阅 / IAP 收据校验（Apple `verifyReceipt` / Google `subscriptionsv2` / 本地 mock 可插拔 provider）、恢复购买、Pro 权益与额度幂等更新 / 到期降级、游客 1 次内置通用对话、会话云同步 CRUD / 消息、我的分享列表与额度流水；真实商店凭据 / 沙箱与真机结算待后续。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)、[ADR-0002 个性化](docs/ADR-0002-personalization-v1.1.md) 与 [ADR-0002 研究与文档管线](docs/ADR-0002-research-document-pipeline.md)。
 
 ## 快速开始
 
@@ -45,7 +45,7 @@ pnpm dev:mobile
 验证与构建：
 
 ```bash
-pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（含移动端 51 个单测）
+pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（shared 53 + mobile 62 + server 115 单测；设置 TEST_DATABASE_URL 后另含 14 个 Postgres 集成测试）
 pnpm build          # 服务端 tsup + Web next build
 pnpm --filter @yai/mobile test        # 移动端核心逻辑 + API 客户端单测（vitest）
 cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export  # 可选：仅验证 Metro 打包
@@ -93,11 +93,12 @@ CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 启动 `pgvector/pgv
 apps/
   mobile/    Expo（iOS / Android）：启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的；安全存储、BYOK 直连、会话与导出
   server/    Fastify：内置模型 SSE 对话、额度、智能体运行时、只读分享、Postgres 仓储
-    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql、0003_documents_research.sql、0004_iap_account.sql）
+    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql、0003_documents_research.sql、0004_iap_account.sql、0005_pagination_indexes.sql、0006_v1_1_p0_personalization.sql、0007_v1_1_p1_personalization.sql）
     src/db/       连接池、迁移执行器、仓储接口与 Postgres 实现
     src/modules/auth/       验证码登录、会话令牌、刷新 / 登出与防刷限流
     src/modules/guest/      游客体验会话（1 次内置通用对话、原子扣减与 IP 限流）
     src/modules/subscriptions/  IAP 收据校验（mock / Apple verifyReceipt / Google subscriptionsv2）、恢复购买、Pro 权益与额度同步
+    src/modules/personalization/  人设 / 快捷指令 / 预置播种 / 版本冲突 / 上限事务锁（P0）
     src/modules/models/     内置模型网关（mock 与真实上游 OpenAI 兼容 SSE、超时 / 重试 / 错误映射）
     src/modules/research/   研究检索（mock / Tavily / SearXNG）、安全抓取、来源校验与注入防护
     src/modules/documents/  上传 presign / 解析（PDF·Word·TXT）/ 分块 / embedding / pgvector 检索
@@ -105,12 +106,13 @@ apps/
     src/storage/            对象存储抽象与本地磁盘驱动（S3 驱动待接入）
   web/       Next.js：只读分享页 /s/[token]
 packages/
-  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度、智能体、认证与文档上传契约
+  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度、智能体、认证、文档上传，以及 v1.1 个性化 / 主题 / PromptAssembler / config 契约
 docs/
   ADR-0001-architecture.md               技术栈、双平面模型接入、安全与成本边界
+  ADR-0002-personalization-v1.1.md       v1.1 个性化影响评估、数据 / 提示词 / 接口 / 主题 / 注册表决策
   ADR-0002-research-document-pipeline.md 真实研究检索与文档管线决策（provider / 分块 / 引用 / 导出）
-  MOBILE-APP.md                          移动端 6 页面 + 登录 + 浮层、存储边界、验证情况与遗留
-  IMPLEMENTATION-BOUNDARIES.md           模块接口、契约、红线、17 条 AC 映射与待办
+  MOBILE-APP.md                          移动端 9 页面 + 登录 + 浮层、v1.1 主题系统与个性化数据层、存储边界、验证情况与遗留
+  IMPLEMENTATION-BOUNDARIES.md           模块接口、契约、红线、23 条 AC 映射（17 条基线 + AC-D01–D06）与待办
 ```
 
 ## 核心边界（不可绕过）
@@ -118,7 +120,8 @@ docs/
 1. **密钥只在本机**：`apiKey` 存 iOS Keychain / Android Keystore；服务端没有任何接收 `apiKey` 的接口；不进日志、导出包、云同步、分享快照。
 2. **自有模型设备端直连**：请求只去用户配置的服务商或局域网 Ollama，不经过 YAI 服务端，不扣平台额度。
 3. **不自动回退、不自动扣费**：自有模型失败不自动切内置；切内置前展示预估并需确认；额度不足发送前阻断，失败不扣，停止按已产生内容扣，不静默超额。
-4. **不做**：模型权重上传、手机端本地推理、Agent 市场、多 Agent、团队 RBAC、私有化、广告。
+4. **不做**：模型权重上传、手机端本地推理、Agent 市场、多 Agent、团队 RBAC、私有化、广告；自建智能体不加工具 / 知识库；不做不可见记忆。
+5. **v1.1 个性化不越权**：人设 / 自建提示词 / 记忆不得覆盖平台安全与智能体任务契约（引用 / 拒答 / 结构）；外观只存设备本地；P1 记忆 / 自建智能体受 feature flag 控制，关闭时不影响 P0 主线；BYOK 端侧组装 system prompt、不改变直连与计费边界、不复制 Key。
 
 ## 服务端接口
 
@@ -127,6 +130,9 @@ docs/
 | GET | `/healthz` | 健康检查 |
 | GET | `/api/v1/models/builtin` | 内置两档模型 |
 | GET | `/api/v1/agents` | 通用 / 研究 / 文档 + P1 写作（禁用态） |
+| GET | `/api/v1/config` | feature flags（P1 默认关闭）、上限与 `promptVersion` |
+| GET / PUT | `/api/v1/personalization/persona` | 账号级人设与自定义指令（需登录；`version` / `baseVersion` 409） |
+| GET / POST / PATCH / DELETE | `/api/v1/personalization/quick-commands`、`/:id` | 快捷指令（≤20 条、预置只播种一次、软删除、需登录） |
 | POST | `/api/v1/auth/code`、`/api/v1/auth/verify`、`/api/v1/auth/refresh`、`/api/v1/auth/logout` | 手机号 / 邮箱验证码登录、令牌轮换与登出（非生产返回 `devCode`） |
 | POST | `/api/v1/auth/guest` | 领取游客体验令牌（1 次内置通用对话；不建账号资产） |
 | GET | `/api/v1/quota`、`/api/v1/quota/ledger` | 当前登录用户额度（读取前同步到期订阅）与额度流水 |
@@ -138,17 +144,18 @@ docs/
 | GET | `/api/v1/documents`、`/api/v1/documents/:id` | 文档助手文件范围与真实分块（需登录且仅本人） |
 | POST | `/api/v1/artifacts/:id/export?format=md\|pdf` | 产物导出（需登录且仅本人；Markdown / PDF 同源，完成后才可导出） |
 
-数据层：`apps/server/migrations/0001_init.sql`、`0002_auth.sql`、`0003_documents_research.sql`、`0004_iap_account.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证：`Authorization: Bearer <accessToken>` 会话令牌（验证码默认 5 分钟有效，access 默认 2 小时，refresh 默认 30 天）；游客使用 `gst_` 前缀游客令牌仅可访问 1 次内置通用对话；未登录返回 401，游客次数用尽返回 401 `GUEST_CHAT_EXHAUSTED`，无权限返回 403，验证码 / 登录限流返回 429。IAP 收据校验默认 mock 模式可用，真实商店凭据 / 沙箱与移动端真实 IAP SDK 待后续接入。防刷限流当前为进程内实现（多实例部署前需切换 Redis），短信 / 邮件发送供应商待接入。
+数据层：`apps/server/migrations/0001_init.sql`、`0002_auth.sql`、`0003_documents_research.sql`、`0004_iap_account.sql`、`0005_pagination_indexes.sql`、`0006_v1_1_p0_personalization.sql`、`0007_v1_1_p1_personalization.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证：`Authorization: Bearer <accessToken>` 会话令牌（验证码默认 5 分钟有效，access 默认 2 小时，refresh 默认 30 天）；游客使用 `gst_` 前缀游客令牌仅可访问 1 次内置通用对话；未登录返回 401，游客次数用尽返回 401 `GUEST_CHAT_EXHAUSTED`，无权限返回 403，验证码 / 登录限流返回 429。IAP 收据校验默认 mock 模式可用，真实商店凭据 / 沙箱与移动端真实 IAP SDK 待后续接入。防刷限流当前为进程内实现（多实例部署前需切换 Redis），短信 / 邮件发送供应商待接入。
 
 接口细节、SSE 事件与错误码见 [docs/IMPLEMENTATION-BOUNDARIES.md](docs/IMPLEMENTATION-BOUNDARIES.md)。
 
 ## 文档
 
 - [ADR-0001：技术栈与架构](docs/ADR-0001-architecture.md)
+- [ADR-0002：v1.1 个性化架构评估与决策](docs/ADR-0002-personalization-v1.1.md)
 - [ADR-0002：真实研究检索与文档管线](docs/ADR-0002-research-document-pipeline.md)
 - [移动端实现说明（Phase 2 第 4 项）](docs/MOBILE-APP.md)
 - [实现边界说明（全栈开发工程师）](docs/IMPLEMENTATION-BOUNDARIES.md)
-- 需求材料：`YAI-Agent-MVP-PRD-v1.0`、`YAI-Agent-MVP-Prototype`（团队共享目录 `mvp-v1/`）
+- 需求材料：`YAI-Agent-MVP-PRD-v1.1`、`YAI-Agent-MVP-Prototype`、`YAI-Agent-MVP-v1.1-Change-Notes`（团队共享目录 `mvp-v1.1/`）；v1.0 材料见 `mvp-v1/`
 
 ## License
 

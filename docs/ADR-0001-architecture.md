@@ -1,9 +1,10 @@
 # ADR-0001：YAI-Agent MVP 技术栈与架构
 
-- 状态：已接受（2026-12-24）
+- 状态：已接受（2026-12-24）；**v1.1 个性化修订见 [ADR-0002](./ADR-0002-personalization-v1.1.md)（2026-12-25）**
 - 决策人：架构师
-- 依据：`YAI-Agent-MVP-PRD-v1.0`、`YAI-Agent-MVP-Prototype`
-- 适用范围：首版 MVP（iOS / Android App + Web 只读分享页；两条主线 17 条验收标准）
+- 依据：`YAI-Agent-MVP-PRD-v1.0`、`YAI-Agent-MVP-Prototype`；v1.1 增量依据 PRD v1.1 / 原型 v1.1 / 变更说明
+- 适用范围：首版 MVP（iOS / Android App + Web 只读分享页；两条主线 17 条验收标准；v1.1 增补个性化 6 条验收标准，合计 23 条）
+- 代码基线：`60186e8`（Phase 2 集成完成）+ `feat/v1.1-personalization-p0-core`（v1.1 P0 契约 / 主题 / 提示词 / 服务端持久化与接口；移动端个性化页面与入口为下一任务）
 
 ## 1. 背景与硬约束
 
@@ -123,9 +124,9 @@
 
 | 模块 | 职责 | 边界 / 禁止事项 | 归属 |
 |------|------|----------------|------|
-| `packages/shared` | 模型预设、BYOK 直连客户端、请求 / SSE / 分享 Zod 契约、额度常量、智能体定义 | 不做 IO 调度、不依赖 React / Node 专属 API；契约变更需架构评审 | 架构师 |
-| `apps/mobile` | 页面与交互、本地状态、安全存储、BYOK 直连、服务端 API 客户端 | 绝不把 `apiKey` 发往服务端；自有模型失败不自动回退 | 全栈 |
-| `apps/server` | 路由、额度、Agent 运行时、内置模型网关、分享、账号与同步 | 不接收 `apiKey`；不代理 BYOK；日志脱敏；不静默扣费 | 全栈 |
+| `packages/shared` | 模型预设、BYOK 直连客户端、请求 / SSE / 分享 Zod 契约、额度常量、智能体定义；v1.1 增加个性化 / 主题 / 提示词编排 / 注册表 / config 契约（见 ADR-0002） | 不做 IO 调度、不依赖 React / Node 专属 API；契约变更需架构评审 | 架构师 |
+| `apps/mobile` | 页面与交互、本地状态、安全存储、BYOK 直连、服务端 API 客户端；v1.1 增加主题系统与个性化页面（页面与入口待下一任务） | 绝不把 `apiKey` 发往服务端；自有模型失败不自动回退；外观只存设备本地 | 全栈 |
+| `apps/server` | 路由、额度、Agent 运行时、内置模型网关、分享、账号与同步；v1.1 增加个性化配置、快捷指令、提示词组装、注册表（P1 记忆 / 自建智能体受 flag 控制） | 不接收 `apiKey`；不代理 BYOK；日志脱敏；不静默扣费；人设不得覆盖安全 / 任务契约 | 全栈 |
 | `apps/web` | 只读分享页 SSR | 不提供编辑、继续对话、登录、订阅 | 全栈 |
 | 部署 / 基础设施 | 容器、TLS、Postgres / Redis / S3、EAS 构建、合规网关 | 按第 6 节形态落地；密钥走密钥管理 | 上线角色 |
 
@@ -141,6 +142,9 @@ YAI-Agent/
 │   └── shared/                 # 跨端契约（唯一事实来源）+ BYOK 客户端 + 单测
 ├── docs/
 │   ├── ADR-0001-architecture.md
+│   ├── ADR-0002-personalization-v1.1.md
+│   ├── ADR-0002-research-document-pipeline.md
+│   ├── MOBILE-APP.md
 │   └── IMPLEMENTATION-BOUNDARIES.md
 ├── .env.example
 ├── pnpm-workspace.yaml
@@ -162,6 +166,19 @@ YAI-Agent/
 | `subscriptions` | user_id, plan, provider, original_transaction_id, expires_at, status | IAP 收据校验与恢复购买 |
 
 **自有模型配置不进入服务端数据库**：`providerId / name / baseUrl / model` 存设备本地，`apiKey` 存 Keychain / Keystore；导出配置由设备端生成元数据，跨端同步配置列为 P1。
+
+**v1.1 新增（详见 ADR-0002 第 2.1 节；迁移重编号为 `0006` / `0007`）**：
+
+| 表 / 字段 | 优先级 | 说明 |
+|-----------|--------|------|
+| `user_personas` | P0 | 全局人设：`role(≤40) / style / instructions(≤500)`、`version`、`updated_at`；账号级 |
+| `user_personalization_settings` | P0 | 预置播种标记、记忆开关（P1 预留）、并发限流锁 |
+| `quick_commands` | P0 | 快捷指令：标题 / 内容 / 作用域 / 预置标记 / 排序 / 软删除；每用户 ≤20 |
+| `messages.meta`（新增 jsonb） | P0 | `personaLabel / memoryCount / customAgentId / promptVersion` 快照；旧消息 `{}` |
+| `memories` | P1（flag） | 可见记忆：内容 ≤200、类型、来源、软删除；建议 ≤100 条 |
+| `custom_agents` | P1（flag） | 自建智能体：名称 / 头像 / 提示词 / 绑定模型 ID / 风格继承；无工具与知识库字段；≤10 个 |
+
+外观（明暗 / 主题色 / 字号）为**设备级本地存储**，不进入服务端 DB；自建智能体绑定模型只存 ID，不复制 Key。
 
 ## 6. 部署与运行形态
 
@@ -194,3 +211,17 @@ YAI-Agent/
 | PDF 导出引擎 | 服务端生成（与 Markdown 同源）；已由 [ADR-0002](./ADR-0002-research-document-pipeline.md) 落地（pdfkit + CJK 字体） | 全栈 |
 | 嵌入模型与检索参数 | 已由 [ADR-0002](./ADR-0002-research-document-pipeline.md) 确定（mock 384 维 / OpenAI 兼容可配；分块 800/100；top-k 5；距离阈值 auto） | 架构 / 全栈 |
 | BYOK 跑研究 / 文档任务 | P0 显式切换内置；P1 评估设备端模型调用 | 产品 / 架构 |
+| 个性化同步与默认值（v1.1 Q7） | 人设 / 快捷指令 / 记忆 / 自建智能体账号级；外观设备级；记忆初始开启、带明显开关 | 产品 / 架构 |
+| 记忆保留期、上限与合规（v1.1 Q8） | 默认不训练；建议上限 100 条；保留期与删除 SLA 待法务 | 法务 / 安全 |
+| 记忆注入位置 / 自动提取 / 游客合并 / 插入语义 | 见 ADR-0002 第 4.2 节与 §0.1 产品最终口径 | 产品 / 架构 |
+
+## 8. v1.1 修订摘要（2026-12-25）
+
+按 PRD v1.1 重新评估后，v1.0 的双平面模型接入（内置服务端 / BYOK 设备端直连）、SSE 事件顺序与停止 / 扣费语义、自研 `AgentRuntime`、只读分享与密钥边界**继续成立**；以下四处修订为 v1.1 的核心架构变化：
+
+1. **提示词编排**：新增共享 `PromptAssembler` 与 `PROMPT_ASSEMBLY_VERSION`，按「安全 / 合规 → 智能体任务契约 → 自建提示词（P1）→ 全局人设 / 指令 → 记忆（P1，参考上下文）→ 全局风格 → 任务上下文 → 用户输入」组装；内置与 BYOK 共用同一实现，人设不得覆盖引用 / 拒答 / 安全规则。
+2. **智能体注册表**：从 3 个官方智能体的闭集扩展为「官方 + 用户自建（P1）」注册表；`agentId` 放宽为注册表解析的字符串（官方 ID 保留，自建 `ca_<uuid>`）；自建能力硬编码 `tools=false / knowledge=false`，绑定模型只存 ID。
+3. **账号级个性化数据与同步**：新增 `user_personas`、`quick_commands`（P0）与 `memories`、`custom_agents`（P1，feature flag）；统一 `version / updatedAt / 软删除` 同步模型；外观为设备级本地存储；P1 关闭时 P0 与 v1.0 主线零影响。
+4. **主题系统与消息元数据**：硬编码颜色改为语义 token（light/dark/system × 4 主题色 × 3 档字号）；`message.started` 与 `messages.meta` 增加人设 / 记忆 / 自建智能体 / 提示词版本快照，旧消息不改写。
+
+完整影响评估、接口契约、P0/P1 拆分、实施顺序、风险与待决策见 [ADR-0002](./ADR-0002-personalization-v1.1.md)。
