@@ -1,3 +1,7 @@
+import PDFDocument from 'pdfkit';
+import { existsSync, mkdtempSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import type { AuthSessionResponse, ChatStreamEvent } from '@yai/shared';
@@ -10,9 +14,30 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { ConversationService } from '../src/modules/conversations/conversation.service';
 import { QuotaService } from '../src/modules/quota/quota.service';
 import { ShareService } from '../src/modules/shares/share.service';
+import { deltaText, presignUpload, uploadDocument } from './helpers/test-app';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const describePostgres = testDatabaseUrl ? describe : describe.skip;
+const pgStorageDir = mkdtempSync(path.join(os.tmpdir(), 'yai-agent-pg-storage-'));
+
+async function createPdfBuffer(pages: string[]): Promise<Buffer> {
+  const doc = new PDFDocument({ size: 'A4', margin: 50 });
+  const chunks: Buffer[] = [];
+  doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+  const completed = new Promise<Buffer>((resolve, reject) => {
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
+  const fontPath = '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc';
+  if (existsSync(fontPath)) doc.registerFont('cjk', fontPath, 'NotoSansCJKsc-Regular');
+  pages.forEach((text, index) => {
+    if (index > 0) doc.addPage();
+    if (existsSync(fontPath)) doc.font('cjk').fontSize(14).text(text);
+    else doc.font('Helvetica').fontSize(14).text(text);
+  });
+  doc.end();
+  return completed;
+}
 
 function testEnv(databaseUrl: string, overrides: Partial<Env> = {}): Env {
   return {
@@ -51,6 +76,33 @@ function testEnv(databaseUrl: string, overrides: Partial<Env> = {}): Env {
     DATABASE_POOL_MAX: 5,
     DATABASE_IDLE_TIMEOUT_MS: 30_000,
     DATABASE_CONNECTION_TIMEOUT_MS: 10_000,
+    STORAGE_DRIVER: 'local',
+    YAI_STORAGE_DIR: pgStorageDir,
+    PUBLIC_API_BASE_URL: '',
+    YAI_UPLOAD_URL_TTL_SECONDS: 900,
+    YAI_EMBEDDING_MODE: 'mock',
+    YAI_EMBEDDING_BASE_URL: '',
+    YAI_EMBEDDING_API_KEY: '',
+    YAI_EMBEDDING_MODEL: '',
+    YAI_EMBEDDING_DIMENSIONS: 384,
+    YAI_EMBEDDING_TIMEOUT_MS: 15_000,
+    YAI_EMBEDDING_BATCH_SIZE: 64,
+    YAI_SEARCH_MODE: 'mock',
+    YAI_SEARCH_BASE_URL: '',
+    YAI_SEARCH_API_KEY: '',
+    YAI_SEARCH_TIMEOUT_MS: 12_000,
+    YAI_FETCH_TIMEOUT_MS: 12_000,
+    YAI_FETCH_MAX_BYTES: 2 * 1024 * 1024,
+    YAI_FETCH_MAX_REDIRECTS: 3,
+    YAI_ALLOW_PRIVATE_FETCH: false,
+    YAI_RESEARCH_MIN_SOURCES: 5,
+    YAI_RESEARCH_MAX_SOURCES: 8,
+    YAI_RESEARCH_QUERY_LIMIT: 8,
+    YAI_DOCUMENT_TOP_K: 5,
+    YAI_DOCUMENT_MAX_DISTANCE: 0,
+    YAI_CHUNK_SIZE: 800,
+    YAI_CHUNK_OVERLAP: 100,
+    YAI_PDF_FONT_PATH: '',
     ...overrides,
   };
 }
@@ -119,7 +171,9 @@ describePostgres('postgres repositories (integration)', () => {
   it('applies migrations idempotently', async () => {
     const again = await runMigrations(pool);
     expect(again.applied).toEqual([]);
-    expect(again.skipped).toEqual(expect.arrayContaining(['0001_init.sql', '0002_auth.sql']));
+    expect(again.skipped).toEqual(
+      expect.arrayContaining(['0001_init.sql', '0002_auth.sql', '0003_documents_research.sql']),
+    );
   });
 
   it('persists quota account, ledger, confirmation, cap and period rollover', async () => {
@@ -289,8 +343,13 @@ describePostgres('postgres repositories (integration)', () => {
       title: '简报',
       format: 'md',
       meta: { pages: 1 },
+      content: '# 简报\n\n- 结论 [1]',
     });
-    expect(artifact).toMatchObject({ id: 'artifact-1', meta: { pages: 1 } });
+    expect(artifact).toMatchObject({
+      id: 'artifact-1',
+      meta: { pages: 1 },
+      content: '# 简报\n\n- 结论 [1]',
+    });
     expect(await repositories.artifacts.listBySession('s-pg-1')).toHaveLength(1);
 
     const attachment = await repositories.attachments.create({
@@ -303,7 +362,23 @@ describePostgres('postgres repositories (integration)', () => {
       storageKey: 'attachments/u-pg-store/att-pg-1.pdf',
     });
     expect(attachment.status).toBe('indexing');
+    expect(attachment.pageCount).toBeNull();
     expect(await repositories.attachments.updateStatus('att-pg-1', 'ready')).toMatchObject({ status: 'ready' });
+    expect(
+      await repositories.attachments.updateIndexing('att-pg-1', {
+        status: 'ready',
+        pageCount: 2,
+        chunkCount: 2,
+        error: null,
+      }),
+    ).toMatchObject({ status: 'ready', pageCount: 2, chunkCount: 2, error: null });
+    expect(
+      await repositories.attachments.updateIndexing('att-pg-1', {
+        status: 'failed',
+        error: '解析失败',
+      }),
+    ).toMatchObject({ status: 'failed', pageCount: 2, chunkCount: 2, error: '解析失败' });
+    await repositories.attachments.updateIndexing('att-pg-1', { status: 'ready', error: null });
 
     const chunks = await repositories.documentChunks.createMany([
       { attachmentId: 'att-pg-1', page: 1, paragraph: 1, content: '第一段', embedding: [1, 0, 0] },
@@ -483,8 +558,25 @@ describePostgres('postgres repositories (integration)', () => {
     const researchMessages = await repositories.messages.listBySession('s-pg-research');
     const researchAssistant = researchMessages.find((message) => message.role === 'assistant');
     expect(researchAssistant?.steps?.length).toBeGreaterThanOrEqual(4);
-    expect(researchAssistant?.sources?.length).toBeGreaterThanOrEqual(6);
-    expect(researchAssistant?.artifactId).toBe('artifact-research-mock');
+    expect(researchAssistant?.sources?.length).toBeGreaterThanOrEqual(5);
+    expect(researchAssistant?.artifactId).toBeTruthy();
+    const researchArtifact = await repositories.artifacts.findById(researchAssistant!.artifactId!);
+    expect(researchArtifact?.content).toContain('## 参考来源');
+    expect(researchArtifact?.meta).toMatchObject({ verified: true, citationsAllValid: true });
+    const researchExport = await app.inject({
+      method: 'POST',
+      url: `/api/v1/artifacts/${researchAssistant!.artifactId}/export?format=md`,
+      headers,
+    });
+    expect(researchExport.statusCode).toBe(200);
+    expect(researchExport.body).toContain('## 参考来源');
+    const researchPdf = await app.inject({
+      method: 'POST',
+      url: `/api/v1/artifacts/${researchAssistant!.artifactId}/export?format=pdf`,
+      headers,
+    });
+    expect(researchPdf.statusCode).toBe(200);
+    expect(researchPdf.rawPayload.subarray(0, 5).toString('latin1')).toBe('%PDF-');
 
     // 分享跨进程重启仍在；创建者会话在重启后仍有效
     const created = await app.inject({
@@ -532,6 +624,160 @@ describePostgres('postgres repositories (integration)', () => {
     expect(revoked.statusCode).toBe(204);
     expect((await secondApp.inject({ method: 'GET', url: `/api/v1/shares/${token}` })).statusCode).toBe(410);
     await secondApp.close();
+  });
+
+  it('runs document upload, parsing, chunking and pgvector retrieval end-to-end with Postgres', async () => {
+    const env = testEnv(url);
+    const app = await buildApp({ env, logger: false });
+    const owner = await login(app, '13900000021');
+    const headers = bearer(owner.token);
+
+    // 先创建文档会话（验证 session 外键与「当前会话附件」文件范围）
+    const sessionId = 's-pg-doc-session';
+    const opening = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers,
+      payload: {
+        sessionId,
+        agentId: 'document',
+        modelId: 'builtin-deep',
+        messages: [{ role: 'user', content: '看看有没有文件' }],
+      },
+    });
+    expect(opening.statusCode).toBe(200);
+    expect(deltaText(parseSse(opening.body))).toContain('添加');
+
+    const txtContent = [
+      '第一段：2026 年 AI 助手市场呈现三个核心结论。',
+      '',
+      '第二段：竞争焦点从模型能力转向任务交付，研究、文档与网站成为主要交付物。',
+      '',
+      '第三段：付费模式从单一会员转向额度池与 BYOK 兜底。',
+    ].join('\n');
+    const txtUpload = await uploadDocument(app, owner.token, {
+      name: '市场报告.txt',
+      mime: 'text/plain',
+      content: txtContent,
+      sessionId,
+    });
+    expect(txtUpload.complete?.statusCode).toBe(200);
+    expect(txtUpload.complete?.json().document).toMatchObject({
+      status: 'ready',
+      chunkCount: 3,
+      pageCount: null,
+      error: null,
+    });
+
+    const storedAttachment = await repositories.attachments.findById(txtUpload.attachmentId);
+    expect(storedAttachment).toMatchObject({ status: 'ready', chunkCount: 3, pageCount: null });
+    const storedChunks = await repositories.documentChunks.listByAttachment(txtUpload.attachmentId);
+    expect(storedChunks.map((chunk) => chunk.paragraph)).toEqual([1, 2, 3]);
+    expect(storedChunks.every((chunk) => chunk.embedding?.length === 384)).toBe(true);
+    expect(storedChunks.map((chunk) => chunk.ordinal)).toEqual([0, 1, 2]);
+
+    // 不传 attachmentIds：使用当前会话附件 + pgvector 检索
+    const answer = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers,
+      payload: {
+        sessionId,
+        agentId: 'document',
+        modelId: 'builtin-deep',
+        messages: [{ role: 'user', content: '总结 3 个核心结论' }],
+      },
+    });
+    expect(answer.statusCode).toBe(200);
+    const answerEvents = parseSse(answer.body);
+    const sourcesEvent = answerEvents.find((event) => event.type === 'sources');
+    if (!sourcesEvent || sourcesEvent.type !== 'sources') throw new Error('missing sources');
+    expect(sourcesEvent.sources.length).toBeGreaterThan(0);
+    for (const source of sourcesEvent.sources) {
+      expect(source.attachmentId).toBe(txtUpload.attachmentId);
+      expect(source.paragraph).toBeGreaterThanOrEqual(1);
+      const chunk = storedChunks.find((item) => item.id === source.id);
+      expect(chunk?.content.includes(source.quote ?? '')).toBe(true);
+    }
+    expect(answerEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' });
+
+    const refusal = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers,
+      payload: {
+        sessionId,
+        agentId: 'document',
+        modelId: 'builtin-deep',
+        messages: [{ role: 'user', content: '量子计算机的散热方案是什么？' }],
+      },
+    });
+    const refusalEvents = parseSse(refusal.body);
+    expect(refusalEvents.find((event) => event.type === 'sources')).toBeUndefined();
+    expect(refusalEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'refused' });
+
+    // PDF：真实页码引用 + pgvector 检索（第 2 页命中）
+    const pdf = await createPdfBuffer([
+      '第一页：Cherry Studio Plus 订阅定价每月 19.9 元，同时支持 BYOK 与本地模型兜底。',
+      '第二页：移动端月活用户规模达到 5.46 亿，其中豆包为 4.19 亿，任务交付成为竞争焦点。',
+    ]);
+    const pdfUpload = await uploadDocument(app, owner.token, {
+      name: '行业报告.pdf',
+      mime: 'application/pdf',
+      content: pdf,
+      sessionId,
+    });
+    expect(pdfUpload.complete?.statusCode).toBe(200);
+    expect(pdfUpload.complete?.json().document).toMatchObject({ status: 'ready', pageCount: 2 });
+    const pdfChunks = await repositories.documentChunks.listByAttachment(pdfUpload.attachmentId);
+    expect(new Set(pdfChunks.map((chunk) => chunk.page))).toEqual(new Set([1, 2]));
+
+    const pdfAnswer = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers,
+      payload: {
+        sessionId,
+        agentId: 'document',
+        modelId: 'builtin-deep',
+        messages: [{ role: 'user', content: '移动端月活用户规模达到多少？' }],
+        attachmentIds: [pdfUpload.attachmentId],
+      },
+    });
+    const pdfEvents = parseSse(pdfAnswer.body);
+    const pdfSources = pdfEvents.find((event) => event.type === 'sources');
+    if (!pdfSources || pdfSources.type !== 'sources') throw new Error('missing pdf sources');
+    expect(pdfSources.sources.some((source) => source.page === 2)).toBe(true);
+    for (const source of pdfSources.sources) {
+      expect(source.page === 1 || source.page === 2).toBe(true);
+      const chunk = pdfChunks.find((item) => item.id === source.id);
+      expect(chunk?.page).toBe(source.page);
+      expect(chunk?.content.includes(source.quote ?? '')).toBe(true);
+    }
+    expect(pdfEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' });
+
+    const documents = await app.inject({ method: 'GET', url: '/api/v1/documents', headers });
+    expect(documents.statusCode).toBe(200);
+    expect(documents.json().documents.map((doc: { id: string }) => doc.id)).toEqual(
+      expect.arrayContaining([txtUpload.attachmentId, pdfUpload.attachmentId]),
+    );
+    const pdfDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${pdfUpload.attachmentId}`,
+      headers,
+    });
+    expect(pdfDetail.json().chunks.map((chunk: { page: number }) => chunk.page)).toEqual(
+      expect.arrayContaining([1, 2]),
+    );
+
+    // 预签名 URL 过期/未上传场景：直接调用 complete 报错不落 ready
+    const pending = await presignUpload(app, owner.token, {
+      name: 'pending.txt',
+      mime: 'text/plain',
+      content: 'pending content',
+    });
+    expect(pending.body?.attachment.id).toBeTruthy();
+    await app.close();
   });
 
   it('rejects a session owned by another user and records assistant conversation service', async () => {

@@ -275,6 +275,7 @@ export function createInMemoryRepositories(): Repositories {
           format: input.format,
           fileKey: input.fileKey ?? null,
           meta: (input.meta ?? null) as JsonObject | null,
+          content: input.content ?? null,
           createdAt: now(),
         };
         artifacts.set(id, record);
@@ -305,6 +306,9 @@ export function createInMemoryRepositories(): Repositories {
           sizeBytes: input.sizeBytes,
           status: input.status ?? 'indexing',
           storageKey: input.storageKey,
+          pageCount: input.pageCount ?? null,
+          chunkCount: input.chunkCount ?? null,
+          error: input.error ?? null,
           createdAt: timestamp,
           updatedAt: timestamp,
         };
@@ -328,6 +332,16 @@ export function createInMemoryRepositories(): Repositories {
         found.updatedAt = now();
         return { ...found };
       },
+      async updateIndexing(id, patch) {
+        const found = attachments.get(id);
+        if (!found) return null;
+        found.status = patch.status;
+        if (patch.pageCount !== undefined) found.pageCount = patch.pageCount;
+        if (patch.chunkCount !== undefined) found.chunkCount = patch.chunkCount;
+        if (patch.error !== undefined) found.error = patch.error;
+        found.updatedAt = now();
+        return { ...found };
+      },
       async delete(id) {
         return attachments.delete(id);
       },
@@ -342,6 +356,7 @@ export function createInMemoryRepositories(): Repositories {
             attachmentId: input.attachmentId,
             page: input.page ?? null,
             paragraph: input.paragraph ?? null,
+            ordinal: input.ordinal ?? null,
             content: input.content,
             embedding: input.embedding ?? null,
             createdAt: now(),
@@ -354,6 +369,13 @@ export function createInMemoryRepositories(): Repositories {
       async listByAttachment(attachmentId, options = {}) {
         return [...chunks.values()]
           .filter((chunk) => chunk.attachmentId === attachmentId)
+          .sort(
+            (a, b) =>
+              (a.page ?? 0) - (b.page ?? 0) ||
+              (a.paragraph ?? 0) - (b.paragraph ?? 0) ||
+              (a.ordinal ?? Number.MAX_SAFE_INTEGER) - (b.ordinal ?? Number.MAX_SAFE_INTEGER) ||
+              a.createdAt.getTime() - b.createdAt.getTime(),
+          )
           .slice(0, options.limit ?? Infinity)
           .map((chunk) => ({ ...chunk }));
       },

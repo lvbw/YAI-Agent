@@ -7,7 +7,7 @@
 - **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
 - **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
 
-> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；移动端页面、真实检索 / 文档管线、游客额度与 IAP 待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)。
+> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端页面、游客额度与 IAP 待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md) 与 [ADR-0002](docs/ADR-0002-research-document-pipeline.md)。
 
 ## 快速开始
 
@@ -50,7 +50,9 @@ pnpm build          # 服务端 tsup + Web next build
 TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test
 ```
 
-环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS；`AUTH_CODE_SECRET` 用于验证码 HMAC 摘要（生产环境必填）。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`（缺失 / 空白会在启动时直接报错；`YAI_CLOUD_BASE_URL` 非本地必须 `https://`，生产环境一律 `https://`，非生产本地 mock upstream 可用 `http://127.0.0.1` / `http://localhost`）。上游超时与重试由 `YAI_UPSTREAM_TIMEOUT_MS`（默认 15000）、`YAI_UPSTREAM_STREAM_IDLE_TIMEOUT_MS`（默认 60000）、`YAI_UPSTREAM_MAX_RETRIES`（默认 2）、`YAI_UPSTREAM_RETRY_BASE_DELAY_MS`（默认 300）、`YAI_UPSTREAM_RETRY_MAX_DELAY_MS`（默认 5000）控制；仅在首个 delta 输出前对网络错误 / 首包超时 / 408 / 429 / 5xx 重试并遵守 `Retry-After`，失败统一映射为 SSE `UPSTREAM_ERROR`（502，0 扣费），不记录上游响应体。开发 / 测试环境 `/api/v1/auth/code` 响应包含 `devCode` 便于联调，生产环境不返回验证码。
+环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS；`AUTH_CODE_SECRET` 用于验证码 HMAC 摘要与上传预签名（生产环境必填）。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`（缺失 / 空白会在启动时直接报错；`YAI_CLOUD_BASE_URL` 非本地必须 `https://`，生产环境一律 `https://`，非生产本地 mock upstream 可用 `http://127.0.0.1` / `http://localhost`）。上游超时与重试由 `YAI_UPSTREAM_TIMEOUT_MS`（默认 15000）、`YAI_UPSTREAM_STREAM_IDLE_TIMEOUT_MS`（默认 60000）、`YAI_UPSTREAM_MAX_RETRIES`（默认 2）、`YAI_UPSTREAM_RETRY_BASE_DELAY_MS`（默认 300）、`YAI_UPSTREAM_RETRY_MAX_DELAY_MS`（默认 5000）控制；仅在首个 delta 输出前对网络错误 / 首包超时 / 408 / 429 / 5xx 重试并遵守 `Retry-After`，失败统一映射为 SSE `UPSTREAM_ERROR`（502，0 扣费），不记录上游响应体。开发 / 测试环境 `/api/v1/auth/code` 响应包含 `devCode` 便于联调，生产环境不返回验证码。
+
+研究与文档管线默认 `YAI_SEARCH_MODE=mock`、`YAI_EMBEDDING_MODE=mock`，无需任何外部凭据即可跑通检索 / 上传 / 解析 / 分块 / pgvector 检索 / 引用校验 / MD+PDF 导出；切真实外部依赖时配置 `YAI_SEARCH_MODE=tavily|searxng`（`YAI_SEARCH_BASE_URL` / `YAI_SEARCH_API_KEY`）与 `YAI_EMBEDDING_MODE=openai-compatible`（`YAI_EMBEDDING_BASE_URL` / `YAI_EMBEDDING_API_KEY` / `YAI_EMBEDDING_MODEL` / `YAI_EMBEDDING_DIMENSIONS`）。附件与产物默认写入本地磁盘 `YAI_STORAGE_DIR`（留空为 `<cwd>/data/storage`，已加入 `.gitignore`；S3 兼容驱动待凭据接入）；PDF 中文字体自动探测系统 Noto Sans CJK / 文泉驿，也可用 `YAI_PDF_FONT_PATH` 指定。`YAI_ALLOW_PRIVATE_FETCH=true` 仅用于本地联调，生产环境禁止。
 
 容器镜像（构建上下文均为仓库根目录）：
 
@@ -71,16 +73,21 @@ CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 执行 `pnpm install
 apps/
   mobile/    Expo（iOS / Android）：安全存储、BYOK 设备端直连、连接测试
   server/    Fastify：内置模型 SSE 对话、额度、智能体运行时、只读分享、Postgres 仓储
-    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql）
+    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql、0003_documents_research.sql）
     src/db/       连接池、迁移执行器、仓储接口与 Postgres 实现
-    src/modules/auth/  验证码登录、会话令牌、刷新 / 登出与防刷限流
-    src/modules/models/ 内置模型网关（mock 与真实上游 OpenAI 兼容 SSE、超时 / 重试 / 错误映射）
+    src/modules/auth/       验证码登录、会话令牌、刷新 / 登出与防刷限流
+    src/modules/models/     内置模型网关（mock 与真实上游 OpenAI 兼容 SSE、超时 / 重试 / 错误映射）
+    src/modules/research/   研究检索（mock / Tavily / SearXNG）、安全抓取、来源校验与注入防护
+    src/modules/documents/  上传 presign / 解析（PDF·Word·TXT）/ 分块 / embedding / pgvector 检索
+    src/modules/artifacts/  产物落库与 Markdown / PDF 导出
+    src/storage/            对象存储抽象与本地磁盘驱动（S3 驱动待接入）
   web/       Next.js：只读分享页 /s/[token]
 packages/
-  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度、智能体与认证契约
+  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度、智能体、认证与文档上传契约
 docs/
-  ADR-0001-architecture.md          技术栈、双平面模型接入、安全与成本边界
-  IMPLEMENTATION-BOUNDARIES.md      模块接口、契约、红线、17 条 AC 映射与待办
+  ADR-0001-architecture.md               技术栈、双平面模型接入、安全与成本边界
+  ADR-0002-research-document-pipeline.md 真实研究检索与文档管线决策（provider / 分块 / 引用 / 导出）
+  IMPLEMENTATION-BOUNDARIES.md           模块接口、契约、红线、17 条 AC 映射与待办
 ```
 
 ## 核心边界（不可绕过）
@@ -99,8 +106,11 @@ docs/
 | GET | `/api/v1/agents` | 通用 / 研究 / 文档 + P1 写作（禁用态） |
 | POST | `/api/v1/auth/code`、`/api/v1/auth/verify`、`/api/v1/auth/refresh`、`/api/v1/auth/logout` | 手机号 / 邮箱验证码登录、令牌轮换与登出（非生产返回 `devCode`） |
 | GET | `/api/v1/quota` | 当前登录用户额度（`Authorization: Bearer`；Postgres 账户与账本） |
-| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（需登录；含步骤 / 来源 / 产物 / 用量事件；持久化会话与消息） |
+| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（需登录；含步骤 / 来源 / 产物 / 用量事件；持久化会话与消息；研究 / 文档执行真实管线） |
 | POST / GET / DELETE | `/api/v1/shares`、`/api/v1/shares/:token` | 创建（需登录）/ 公开读取 / 撤销（需登录且仅创建者，非本人 403）只读分享 |
+| POST / PUT / POST | `/api/v1/uploads/presign`、`/api/v1/uploads/:id/content`、`/api/v1/uploads/:id/complete` | 附件上传（PDF / Word / TXT ≤20MB；预签名直传 → 解析分块索引） |
+| GET | `/api/v1/documents`、`/api/v1/documents/:id` | 文档助手文件范围与真实分块（需登录且仅本人） |
+| POST | `/api/v1/artifacts/:id/export?format=md\|pdf` | 产物导出（需登录且仅本人；Markdown / PDF 同源，完成后才可导出） |
 
 数据层：`apps/server/migrations/0001_init.sql`、`0002_auth.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证：`Authorization: Bearer <accessToken>` 会话令牌（验证码默认 5 分钟有效，access 默认 2 小时，refresh 默认 30 天）；未登录返回 401，无权限返回 403，验证码 / 登录限流返回 429。防刷限流当前为进程内实现（多实例部署前需切换 Redis），短信 / 邮件发送供应商与游客额度待接入。
 
@@ -109,6 +119,7 @@ docs/
 ## 文档
 
 - [ADR-0001：技术栈与架构](docs/ADR-0001-architecture.md)
+- [ADR-0002：真实研究检索与文档管线](docs/ADR-0002-research-document-pipeline.md)
 - [实现边界说明（全栈开发工程师）](docs/IMPLEMENTATION-BOUNDARIES.md)
 - 需求材料：`YAI-Agent-MVP-PRD-v1.0`、`YAI-Agent-MVP-Prototype`（团队共享目录 `mvp-v1/`）
 

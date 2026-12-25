@@ -50,6 +50,49 @@ const EnvSchema = z.object({
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   DATABASE_IDLE_TIMEOUT_MS: z.coerce.number().int().nonnegative().default(30_000),
   DATABASE_CONNECTION_TIMEOUT_MS: z.coerce.number().int().nonnegative().default(10_000),
+
+  /** 对象存储（附件与产物）：本地磁盘驱动；S3 兼容驱动待凭据接入 */
+  STORAGE_DRIVER: z.enum(['local']).default('local'),
+  /** 本地存储根目录；留空时使用 <cwd>/data/storage */
+  YAI_STORAGE_DIR: z.string().default(''),
+  /** 对外可访问的服务端根地址（用于拼预签名上传 URL）；留空返回相对路径 */
+  PUBLIC_API_BASE_URL: z.string().default(''),
+  YAI_UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().max(3600).default(900),
+
+  /** 文档 embedding：mock = 本地确定性哈希向量；openai-compatible = 外部 /embedding 接口 */
+  YAI_EMBEDDING_MODE: z.enum(['mock', 'openai-compatible']).default('mock'),
+  YAI_EMBEDDING_BASE_URL: z.string().default(''),
+  YAI_EMBEDDING_API_KEY: z.string().default(''),
+  YAI_EMBEDDING_MODEL: z.string().default(''),
+  YAI_EMBEDDING_DIMENSIONS: z.coerce.number().int().min(8).max(4096).default(384),
+  YAI_EMBEDDING_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(15_000),
+  YAI_EMBEDDING_BATCH_SIZE: z.coerce.number().int().min(1).max(256).default(64),
+
+  /** 研究检索：mock = 本地语料；tavily / searxng = 真实搜索 API */
+  YAI_SEARCH_MODE: z.enum(['mock', 'tavily', 'searxng']).default('mock'),
+  YAI_SEARCH_BASE_URL: z.string().default(''),
+  YAI_SEARCH_API_KEY: z.string().default(''),
+  YAI_SEARCH_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(12_000),
+  YAI_FETCH_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(12_000),
+  YAI_FETCH_MAX_BYTES: z.coerce.number().int().positive().max(10 * 1024 * 1024).default(2 * 1024 * 1024),
+  YAI_FETCH_MAX_REDIRECTS: z.coerce.number().int().min(0).max(10).default(3),
+  /** 是否允许抓取本机 / 私有网段（仅本地联调与测试；生产环境禁止） */
+  YAI_ALLOW_PRIVATE_FETCH: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true' || value === '1'),
+
+  /** 研究 / 文档管线参数 */
+  YAI_RESEARCH_MIN_SOURCES: z.coerce.number().int().min(3).max(10).default(5),
+  YAI_RESEARCH_MAX_SOURCES: z.coerce.number().int().min(3).max(12).default(8),
+  YAI_RESEARCH_QUERY_LIMIT: z.coerce.number().int().min(1).max(20).default(8),
+  YAI_DOCUMENT_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
+  /** 余弦距离上限（distance = 1 - cosine similarity）；超过视为无依据；0 = 按模式自动（mock 0.92 / 外部 0.45） */
+  YAI_DOCUMENT_MAX_DISTANCE: z.coerce.number().min(0).max(2).default(0),
+  YAI_CHUNK_SIZE: z.coerce.number().int().min(100).max(4000).default(800),
+  YAI_CHUNK_OVERLAP: z.coerce.number().int().min(0).max(1000).default(100),
+  /** PDF 导出中文字体路径（留空自动探测常见 Noto / 文泉驿字体） */
+  YAI_PDF_FONT_PATH: z.string().default(''),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -62,7 +105,40 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     if (missing.length > 0) {
       throw new Error(`YAI_MODEL_MODE=upstream 缺少环境变量: ${missing.join(', ')}`);
     }
-    validateCloudBaseUrl(env.YAI_CLOUD_BASE_URL, env.NODE_ENV);
+    validateServiceBaseUrl(env.YAI_CLOUD_BASE_URL, env.NODE_ENV, 'YAI_CLOUD_BASE_URL');
+  }
+  if (env.YAI_EMBEDDING_MODE === 'openai-compatible') {
+    const required = ['YAI_EMBEDDING_BASE_URL', 'YAI_EMBEDDING_MODEL'] as const;
+    const missing = required.filter((key) => !(source[key] ?? '').trim());
+    if (missing.length > 0) {
+      throw new Error(`YAI_EMBEDDING_MODE=openai-compatible 缺少环境变量: ${missing.join(', ')}`);
+    }
+    validateServiceBaseUrl(env.YAI_EMBEDDING_BASE_URL, env.NODE_ENV, 'YAI_EMBEDDING_BASE_URL');
+    if (!isLocalEndpoint(env.YAI_EMBEDDING_BASE_URL) && !(source.YAI_EMBEDDING_API_KEY ?? '').trim()) {
+      throw new Error('YAI_EMBEDDING_MODE=openai-compatible 非本地端点必须设置 YAI_EMBEDDING_API_KEY');
+    }
+  }
+  if (env.YAI_SEARCH_MODE === 'tavily') {
+    if (!(source.YAI_SEARCH_API_KEY ?? '').trim()) {
+      throw new Error('YAI_SEARCH_MODE=tavily 缺少环境变量: YAI_SEARCH_API_KEY');
+    }
+    const baseUrl = env.YAI_SEARCH_BASE_URL.trim() || 'https://api.tavily.com';
+    validateServiceBaseUrl(baseUrl, env.NODE_ENV, 'YAI_SEARCH_BASE_URL');
+  }
+  if (env.YAI_SEARCH_MODE === 'searxng') {
+    if (!env.YAI_SEARCH_BASE_URL.trim()) {
+      throw new Error('YAI_SEARCH_MODE=searxng 缺少环境变量: YAI_SEARCH_BASE_URL');
+    }
+    validateServiceBaseUrl(env.YAI_SEARCH_BASE_URL, env.NODE_ENV, 'YAI_SEARCH_BASE_URL');
+  }
+  if (env.NODE_ENV === 'production' && env.YAI_ALLOW_PRIVATE_FETCH) {
+    throw new Error('生产环境禁止 YAI_ALLOW_PRIVATE_FETCH=true（研究抓取必须阻止私有网段 / SSRF）');
+  }
+  if (env.YAI_CHUNK_OVERLAP >= env.YAI_CHUNK_SIZE) {
+    throw new Error('YAI_CHUNK_OVERLAP 必须小于 YAI_CHUNK_SIZE');
+  }
+  if (env.YAI_RESEARCH_MIN_SOURCES > env.YAI_RESEARCH_MAX_SOURCES) {
+    throw new Error('YAI_RESEARCH_MIN_SOURCES 不能大于 YAI_RESEARCH_MAX_SOURCES');
   }
   if (env.NODE_ENV === 'production' && !source.AUTH_CODE_SECRET) {
     throw new Error('生产环境必须设置 AUTH_CODE_SECRET（用于验证码 HMAC 摘要）');
@@ -70,25 +146,25 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   return env;
 }
 
-function validateCloudBaseUrl(raw: string, nodeEnv: Env['NODE_ENV']): void {
+export function validateServiceBaseUrl(raw: string, nodeEnv: Env['NODE_ENV'], name = 'YAI_CLOUD_BASE_URL'): void {
   const value = raw.trim();
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new Error('YAI_CLOUD_BASE_URL 必须是合法的 http(s) URL');
+    throw new Error(`${name} 必须是合法的 http(s) URL`);
   }
   if (url.username || url.password) {
-    throw new Error('YAI_CLOUD_BASE_URL 不能包含用户名或密码');
+    throw new Error(`${name} 不能包含用户名或密码`);
   }
   if (url.protocol === 'https:') return;
   if (url.protocol !== 'http:') {
-    throw new Error('YAI_CLOUD_BASE_URL 仅支持 http(s) 协议');
+    throw new Error(`${name} 仅支持 http(s) 协议`);
   }
   if (nodeEnv === 'production') {
-    throw new Error('生产环境 YAI_CLOUD_BASE_URL 必须使用 https://');
+    throw new Error(`生产环境 ${name} 必须使用 https://`);
   }
   if (!isLocalEndpoint(value)) {
-    throw new Error('非本地上游 YAI_CLOUD_BASE_URL 必须使用 https://（仅本地 mock upstream 允许 http://）');
+    throw new Error(`非本地上游 ${name} 必须使用 https://（仅本地 mock upstream 允许 http://）`);
   }
 }
