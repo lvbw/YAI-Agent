@@ -9,6 +9,7 @@ import {
   ModelPickerSheet,
   QuotaSheet,
   SessionSheet,
+  ShareSheet,
   SourceDetailModal,
   UpgradeSheet,
 } from './src/components/sheets';
@@ -93,6 +94,7 @@ export default function App() {
       <UpgradeSheet controller={controller} />
       <QuotaSheet controller={controller} />
       <SessionSheet controller={controller} />
+      <ShareSheet controller={controller} />
       <SourceDetailModal controller={controller} />
       <ArtifactPreviewModal controller={controller} />
 

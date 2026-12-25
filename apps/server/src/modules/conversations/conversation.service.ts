@@ -6,6 +6,7 @@ import {
   type Usage,
 } from '@yai/shared';
 import { AppError } from '../../lib/errors';
+import { decodeCursor, encodeCursor, type CursorSpec } from '../../lib/pagination';
 import type {
   FinishReason,
   MessageRecord,
@@ -13,6 +14,17 @@ import type {
   SessionRecord,
   SessionRepository,
 } from '../../db/repositories';
+
+const SESSION_CURSOR_SPEC: CursorSpec = {
+  keys: ['updatedAt', 'createdAt', 'id'],
+  dateKeys: ['updatedAt', 'createdAt'],
+};
+
+const MESSAGE_CURSOR_SPEC: CursorSpec = {
+  keys: ['createdAt', 'id'],
+  dateKeys: ['createdAt'],
+  uuidKeys: ['id'],
+};
 
 export interface BeginTurnInput {
   sessionId: string;
@@ -96,12 +108,46 @@ export class ConversationService {
     return message;
   }
 
-  /** 账号会话云同步：列出当前用户会话（可按智能体过滤）。 */
+  /** 账号会话云同步：列出当前用户会话（可按智能体过滤，支持游标分页）。 */
+  async listSessionsPage(
+    userId: string,
+    options: { agentId?: AgentId; limit?: number; cursor?: string } = {},
+  ): Promise<{ sessions: SessionRecord[]; nextCursor: string | null }> {
+    const decoded = decodeCursor(options.cursor, SESSION_CURSOR_SPEC);
+    const before = decoded
+      ? {
+          updatedAt: new Date(decoded.updatedAt!),
+          createdAt: new Date(decoded.createdAt!),
+          id: decoded.id!,
+        }
+      : undefined;
+    const fetchLimit = options.limit !== undefined ? options.limit + 1 : undefined;
+    const records = await this.sessions.listByUser(userId, {
+      ...(options.agentId ? { agentId: options.agentId } : {}),
+      ...(fetchLimit !== undefined ? { limit: fetchLimit } : {}),
+      ...(before ? { before } : {}),
+    });
+    if (options.limit !== undefined && records.length > options.limit) {
+      const sessions = records.slice(0, options.limit);
+      const last = sessions[sessions.length - 1]!;
+      return {
+        sessions,
+        nextCursor: encodeCursor({
+          updatedAt: last.updatedAt.toISOString(),
+          createdAt: last.createdAt.toISOString(),
+          id: last.id,
+        }),
+      };
+    }
+    return { sessions: records, nextCursor: null };
+  }
+
+  /** 兼容既有调用：只返回会话数组。 */
   async listSessions(
     userId: string,
-    options: { agentId?: AgentId; limit?: number } = {},
+    options: { agentId?: AgentId; limit?: number; cursor?: string } = {},
   ): Promise<SessionRecord[]> {
-    return this.sessions.listByUser(userId, options);
+    return (await this.listSessionsPage(userId, options)).sessions;
   }
 
   /** 读取单个会话并校验归属；非本人 / 不存在统一 404，避免泄露会话存在性。 */
@@ -161,13 +207,44 @@ export class ConversationService {
     }
   }
 
+  async listSessionMessagesPage(
+    userId: string,
+    sessionId: string,
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<{ session: SessionRecord; messages: MessageRecord[]; nextCursor: string | null }> {
+    const session = await this.getOwnedSession(userId, sessionId);
+    const decoded = decodeCursor(options.cursor, MESSAGE_CURSOR_SPEC);
+    const before = decoded
+      ? { createdAt: new Date(decoded.createdAt!), id: decoded.id! }
+      : undefined;
+    const fetchLimit = options.limit !== undefined ? options.limit + 1 : undefined;
+    const records = await this.messages.listBySession(sessionId, {
+      ...(fetchLimit !== undefined ? { limit: fetchLimit } : {}),
+      ...(before ? { before } : {}),
+    });
+    if (options.limit !== undefined && records.length > options.limit) {
+      // 仓储按时间正序返回窗口内消息；保留最新 limit 条，并从最旧一条继续向前翻页。
+      const messages = records.slice(records.length - options.limit);
+      const oldest = messages[0]!;
+      return {
+        session,
+        messages,
+        nextCursor: encodeCursor({
+          createdAt: oldest.createdAt.toISOString(),
+          id: oldest.id,
+        }),
+      };
+    }
+    return { session, messages: records, nextCursor: null };
+  }
+
+  /** 兼容既有调用：只返回会话与消息数组。 */
   async listSessionMessages(
     userId: string,
     sessionId: string,
-    options: { limit?: number } = {},
+    options: { limit?: number; cursor?: string } = {},
   ): Promise<{ session: SessionRecord; messages: MessageRecord[] }> {
-    const session = await this.getOwnedSession(userId, sessionId);
-    const messages = await this.messages.listBySession(sessionId, options);
-    return { session, messages };
+    const page = await this.listSessionMessagesPage(userId, sessionId, options);
+    return { session: page.session, messages: page.messages };
   }
 }

@@ -27,6 +27,7 @@ export interface MessageItemProps {
   onCopy: (text: string) => void;
   onExport: (text: string) => void;
   onRegenerate: (messageId: string) => void;
+  onShareMessage?: (messageId: string) => void;
   onErrorAction: (action: ErrorAction, message: ChatMessageItem) => void;
   onOpenSource: (source: Source) => void;
   onOpenArtifact: (artifact: Artifact) => void;
@@ -48,6 +49,7 @@ export function MessageItem({
   onCopy,
   onExport,
   onRegenerate,
+  onShareMessage,
   onErrorAction,
   onOpenSource,
   onOpenArtifact,
@@ -64,12 +66,19 @@ export function MessageItem({
   if (message.role === 'user') {
     return (
       <View style={styles.userRow}>
-        <View style={styles.userBubble}>
-          <Text selectable style={styles.userText}>
-            {message.text}
-          </Text>
-          {message.attachmentIds && message.attachmentIds.length > 0 ? (
-            <Text style={styles.userAttachment}>附带 {message.attachmentIds.length} 个文件</Text>
+        <View style={styles.userColumn}>
+          <View style={styles.userBubble}>
+            <Text selectable style={styles.userText}>
+              {message.text}
+            </Text>
+            {message.attachmentIds && message.attachmentIds.length > 0 ? (
+              <Text style={styles.userAttachment}>附带 {message.attachmentIds.length} 个文件</Text>
+            ) : null}
+          </View>
+          {onShareMessage && message.text.trim() ? (
+            <Pressable style={styles.actionButton} onPress={() => onShareMessage(message.id)}>
+              <Text style={styles.actionText}>分享此消息</Text>
+            </Pressable>
           ) : null}
         </View>
       </View>
@@ -248,6 +257,11 @@ export function MessageItem({
                 <Pressable style={styles.actionButton} onPress={() => onExport(message.text)}>
                   <Text style={styles.actionText}>导出</Text>
                 </Pressable>
+                {onShareMessage ? (
+                  <Pressable style={styles.actionButton} onPress={() => onShareMessage(message.id)}>
+                    <Text style={styles.actionText}>分享此消息</Text>
+                  </Pressable>
+                ) : null}
               </>
             ) : null}
             <Pressable style={styles.actionButton} onPress={() => onRegenerate(message.id)}>
@@ -275,8 +289,9 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.md },
+  userColumn: { alignItems: 'flex-end', gap: 4, maxWidth: '86%' },
   userBubble: {
-    maxWidth: '86%',
+    maxWidth: '100%',
     backgroundColor: colors.primary,
     borderRadius: radius.lg,
     borderBottomRightRadius: 4,

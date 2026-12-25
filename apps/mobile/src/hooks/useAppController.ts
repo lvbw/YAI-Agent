@@ -23,10 +23,12 @@ import {
   type ErrorAction,
   type FetchLike,
   type GuestSessionResponse,
+  type ListQuotaLedgerQuery,
   type ModelRef,
   type ProviderId,
   type QuotaLedgerResponse,
   type QuotaSummary,
+  type SessionSummary,
   type ShareListResponse,
   type Source,
   type SubscriptionEntitlement,
@@ -36,7 +38,7 @@ import { ApiError, isAbortError } from '../api/errors';
 import { ServerClient, type AuthStore, type StreamChatHandlers } from '../api/serverClient';
 import { validatePickedDocument } from '../core/attachments';
 import { buildConversationMarkdown, buildExportBundle, serializeExportBundle } from '../core/export';
-import { buildShareRequestFromSession } from '../core/shares';
+import { buildShareRequestForMessage, buildShareRequestFromSession } from '../core/shares';
 import {
   createHistorySyncState,
   mergeRemoteHistory,
@@ -93,13 +95,18 @@ import { streamChatOnDevice } from '../providers/directClient';
 export type ScreenName = 'launch' | 'chat' | 'agents' | 'models' | 'me';
 export type AccountPage = 'ledger' | 'shares' | null;
 
+export type ShareSheetTarget = { kind: 'session' } | { kind: 'message'; messageId: string };
+
 export type SheetState =
   | { type: 'model'; returnTo?: ScreenName }
   | { type: 'agent' }
   | { type: 'upgrade' }
   | { type: 'quota'; details?: QuotaErrorDetails }
   | { type: 'sessions' }
+  | { type: 'share'; target: ShareSheetTarget }
   | null;
+
+const MAX_HISTORY_SESSION_PAGES = 50;
 
 export interface ConfirmState {
   title: string;
@@ -136,7 +143,12 @@ export interface AppController {
   screen: ScreenName;
   accountPage: AccountPage;
   historySync: HistorySyncState;
+  /** 每个云端会话更早消息的游标（serverSessionId -> nextCursor）。 */
+  historyCursors: Record<string, string>;
+  olderMessagesLoading: boolean;
+  olderMessagesError: string | null;
   sheet: SheetState;
+  shareHideAttachments: boolean;
   configTarget: { modelId?: string } | null;
   login: { reason?: string } | null;
   confirm: ConfirmState | null;
@@ -153,11 +165,15 @@ export interface AppController {
   openAccountPage: (page: Exclude<AccountPage, null>) => void;
   closeAccountPage: () => void;
   syncHistory: () => void;
-  fetchQuotaLedger: (limit?: number) => Promise<QuotaLedgerResponse>;
+  loadOlderMessages: () => void;
+  fetchQuotaLedger: (query?: number | ListQuotaLedgerQuery) => Promise<QuotaLedgerResponse>;
   fetchShares: () => Promise<ShareListResponse>;
   askRevokeShare: (token: string, title: string, onRevoked?: () => void) => void;
   copyShareLink: (url: string) => void;
   shareCurrentConversation: () => void;
+  shareMessage: (messageId: string) => void;
+  setShareHideAttachments: (value: boolean) => void;
+  confirmShare: () => void;
   openSheet: (sheet: SheetState) => void;
   closeSheet: () => void;
   openConfig: (modelId?: string) => void;
@@ -246,7 +262,13 @@ export function useAppController(): AppController {
   const [accountPage, setAccountPage] = useState<AccountPage>(null);
   const [historySync, setHistorySync] = useState<HistorySyncState>(() => createHistorySyncState());
   const historySyncingRef = useRef(false);
+  const [historyCursors, setHistoryCursors] = useState<Record<string, string>>({});
+  const historyCursorsRef = useRef<Record<string, string>>({});
+  const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
+  const olderMessagesLoadingRef = useRef(false);
+  const [olderMessagesError, setOlderMessagesError] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetState>(null);
+  const [shareHideAttachments, setShareHideAttachmentsState] = useState(false);
   const [configTarget, setConfigTarget] = useState<{ modelId?: string } | null>(null);
   const [login, setLogin] = useState<{ reason?: string } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -306,6 +328,10 @@ export function useAppController(): AppController {
           setAuth(null);
           setAccountPage(null);
           setHistorySync(createHistorySyncState());
+          historyCursorsRef.current = {};
+          setHistoryCursors({});
+          setOlderMessagesError(null);
+          setSheet((current) => (current?.type === 'share' ? null : current));
           setLogin({ reason: '登录已过期，请重新登录' });
         },
       }),
@@ -353,17 +379,32 @@ export function useAppController(): AppController {
     }
   }, [client, applyQuota]);
 
-  /** 拉取云端会话与消息并合并进本机历史（跨设备）；不删除本地未同步对话。 */
+  /** 拉取云端会话与消息并合并进本机历史（跨设备，会话 / 消息支持游标分页）；不删除本地未同步对话。 */
   const syncHistory = useCallback(async () => {
     if (!authRef.current || historySyncingRef.current) return;
     historySyncingRef.current = true;
     setHistorySync((current) => ({ ...current, status: 'loading', error: null }));
     try {
-      const listed = await client.listSessions({ limit: 100 });
+      const sessions: SessionSummary[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_HISTORY_SESSION_PAGES; page += 1) {
+        const listed = await client.listSessions({
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        });
+        sessions.push(...listed.sessions);
+        const next = listed.nextCursor ?? null;
+        if (!next || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+      }
+      const nextCursors: Record<string, string> = {};
       const fetched = await Promise.all(
-        listed.sessions.map(async (session) => {
+        sessions.map(async (session) => {
           try {
             const detail = await client.getSessionMessages(session.id, { limit: 200 });
+            if (detail.nextCursor) nextCursors[session.id] = detail.nextCursor;
             return { session: detail.session, messages: detail.messages } satisfies RemoteSessionBundle;
           } catch (error) {
             // 会话在列表中后、拉取前被删除：跳过该会话，不影响其他历史。
@@ -386,6 +427,9 @@ export function useAppController(): AppController {
         stats = merged.stats;
         return merged.state;
       });
+      historyCursorsRef.current = nextCursors;
+      setHistoryCursors(nextCursors);
+      setOlderMessagesError(null);
       setHistorySync({
         status: 'success',
         lastSyncedAt: new Date().toISOString(),
@@ -407,6 +451,47 @@ export function useAppController(): AppController {
       historySyncingRef.current = false;
     }
   }, [client, updateState]);
+
+  /** 按游标加载当前云端会话更早的消息（每页 200 条），幂等合并进本机历史。 */
+  function loadOlderMessages() {
+    if (olderMessagesLoadingRef.current) return;
+    const currentSession = getCurrentSession(stateRef.current);
+    const serverSessionId = currentSession.serverSessionId;
+    const cursor = serverSessionId ? historyCursorsRef.current[serverSessionId] : undefined;
+    if (!serverSessionId || !cursor) {
+      showToast('已到达该会话最早的消息');
+      return;
+    }
+    if (!requireLogin('登录后加载更早的云端消息', () => loadOlderMessages())) return;
+    olderMessagesLoadingRef.current = true;
+    setOlderMessagesLoading(true);
+    setOlderMessagesError(null);
+    void (async () => {
+      try {
+        const detail = await client.getSessionMessages(serverSessionId, { limit: 200, cursor });
+        const nextCursors = { ...historyCursorsRef.current };
+        if (detail.nextCursor) nextCursors[serverSessionId] = detail.nextCursor;
+        else delete nextCursors[serverSessionId];
+        historyCursorsRef.current = nextCursors;
+        setHistoryCursors(nextCursors);
+        let added = 0;
+        updateState((current) => {
+          const merged = mergeRemoteHistory(current, [
+            { session: detail.session, messages: detail.messages },
+          ]);
+          added = merged.stats.addedMessages;
+          return merged.state;
+        });
+        showToast(added > 0 ? `已加载 ${added} 条更早消息` : '没有更早的新消息');
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) return;
+        setOlderMessagesError(error instanceof Error ? error.message : '加载更早消息失败，请重试');
+      } finally {
+        olderMessagesLoadingRef.current = false;
+        setOlderMessagesLoading(false);
+      }
+    })();
+  }
 
   function updateGuestSession(next: GuestSessionResponse | null) {
     guestSessionRef.current = next;
@@ -506,9 +591,9 @@ export function useAppController(): AppController {
     setAccountPage(null);
   }
 
-  async function fetchQuotaLedger(limit?: number): Promise<QuotaLedgerResponse> {
+  async function fetchQuotaLedger(query?: number | ListQuotaLedgerQuery): Promise<QuotaLedgerResponse> {
     if (!authRef.current) throw new ApiError('UNAUTHORIZED', '请先登录后查看额度流水', { status: 401 });
-    return client.getQuotaLedger(limit);
+    return client.getQuotaLedger(query);
   }
 
   async function fetchShares(): Promise<ShareListResponse> {
@@ -537,16 +622,46 @@ export function useAppController(): AppController {
     });
   }
 
+  function openShareSheet(target: ShareSheetTarget) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再分享', 'warn');
+      return;
+    }
+    setSheet({ type: 'share', target });
+  }
+
   function shareCurrentConversation() {
     if (streamingRef.current) {
       showToast('正在生成中，先停止再分享', 'warn');
       return;
     }
-    if (!requireLogin('登录后可生成只读分享链接', () => shareCurrentConversation())) return;
+    if (!requireLogin('登录后可生成只读分享链接', () => openShareSheet({ kind: 'session' }))) return;
+    openShareSheet({ kind: 'session' });
+  }
+
+  function shareMessage(messageId: string) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再分享', 'warn');
+      return;
+    }
+    const target: ShareSheetTarget = { kind: 'message', messageId };
+    if (!requireLogin('登录后可生成只读分享链接', () => openShareSheet(target))) return;
+    openShareSheet(target);
+  }
+
+  function setShareHideAttachments(value: boolean) {
+    setShareHideAttachmentsState(value);
+  }
+
+  function startShareRequest(target: ShareSheetTarget, hideAttachments: boolean) {
     if (sharingRef.current) return;
-    const input = buildShareRequestFromSession(getCurrentSession(stateRef.current));
+    const current = getCurrentSession(stateRef.current);
+    const input =
+      target.kind === 'session'
+        ? buildShareRequestFromSession(current, { hideAttachments })
+        : buildShareRequestForMessage(current, target.messageId, { hideAttachments });
     if (!input) {
-      showToast('当前会话还没有可分享的内容', 'warn');
+      showToast(target.kind === 'session' ? '当前会话还没有可分享的内容' : '这条消息没有可分享的文本', 'warn');
       return;
     }
     sharingRef.current = true;
@@ -562,6 +677,7 @@ export function useAppController(): AppController {
           copied = false;
         }
         showToast(copied ? '已生成只读分享链接并复制到剪贴板' : '已生成只读分享链接，可在「我的 → 我的分享」查看');
+        setSheet(null);
       } catch (error) {
         showToast(error instanceof Error ? error.message : '生成分享链接失败，请重试', 'warn');
       } finally {
@@ -569,6 +685,14 @@ export function useAppController(): AppController {
         setSharing(false);
       }
     })();
+  }
+
+  function confirmShare() {
+    if (sheet?.type !== 'share') return;
+    const target = sheet.target;
+    const hideAttachments = shareHideAttachments;
+    if (!requireLogin('登录后可生成只读分享链接', () => startShareRequest(target, hideAttachments))) return;
+    startShareRequest(target, hideAttachments);
   }
 
   function openConfig(modelId?: string) {
@@ -603,6 +727,9 @@ export function useAppController(): AppController {
     setAuth(session);
     setLogin(null);
     setHistorySync(createHistorySyncState());
+    historyCursorsRef.current = {};
+    setHistoryCursors({});
+    setOlderMessagesError(null);
     void refreshQuota();
     void refreshSubscription();
     void syncHistory();
@@ -636,6 +763,9 @@ export function useAppController(): AppController {
     setSubscription(null);
     setAccountPage(null);
     setHistorySync(createHistorySyncState());
+    historyCursorsRef.current = {};
+    setHistoryCursors({});
+    setOlderMessagesError(null);
     updateState((current) => clearServerSessionBindings(setQuota(current, null)));
     showToast('已退出登录');
   }
@@ -1537,6 +1667,10 @@ export function useAppController(): AppController {
         setSubscription(null);
         setAccountPage(null);
         setHistorySync(createHistorySyncState());
+        historyCursorsRef.current = {};
+        setHistoryCursors({});
+        setOlderMessagesError(null);
+        setShareHideAttachmentsState(false);
         const fresh = resetLocalState();
         updateState(() => fresh);
         setSheet(null);
@@ -1631,7 +1765,11 @@ export function useAppController(): AppController {
     screen,
     accountPage,
     historySync,
+    historyCursors,
+    olderMessagesLoading,
+    olderMessagesError,
     sheet,
+    shareHideAttachments,
     configTarget,
     login,
     confirm,
@@ -1648,11 +1786,15 @@ export function useAppController(): AppController {
     openAccountPage,
     closeAccountPage,
     syncHistory: () => void syncHistory(),
+    loadOlderMessages,
     fetchQuotaLedger,
     fetchShares,
     askRevokeShare,
     copyShareLink,
     shareCurrentConversation,
+    shareMessage,
+    setShareHideAttachments,
+    confirmShare,
     openSheet,
     closeSheet,
     openConfig,

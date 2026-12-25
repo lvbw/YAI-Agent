@@ -84,24 +84,26 @@ export function createPostgresMessageRepository(pool: Pool): MessageRepository {
     },
 
     async listBySession(sessionId, options = {}) {
+      const params: unknown[] = [sessionId];
+      let where = 'WHERE session_id = $1';
+      if (options.before) {
+        params.push(options.before.createdAt, options.before.id);
+        where += ` AND (created_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+      }
+      let limitClause = '';
       if (options.limit !== undefined) {
-        const result = await query<MessageRow>(
-          pool,
-          `SELECT * FROM (
-             SELECT * FROM messages
-             WHERE session_id = $1
-             ORDER BY created_at DESC, id DESC
-             LIMIT $2
-           ) latest
-           ORDER BY created_at ASC, id ASC`,
-          [sessionId, options.limit],
-        );
-        return result.rows.map(mapMessage);
+        params.push(options.limit);
+        limitClause = ` LIMIT $${params.length}`;
       }
       const result = await query<MessageRow>(
         pool,
-        'SELECT * FROM messages WHERE session_id = $1 ORDER BY created_at ASC, id ASC',
-        [sessionId],
+        `SELECT * FROM (
+           SELECT * FROM messages
+           ${where}
+           ORDER BY created_at DESC, id DESC${limitClause}
+         ) page
+         ORDER BY created_at ASC, id ASC`,
+        params,
       );
       return result.rows.map(mapMessage);
     },

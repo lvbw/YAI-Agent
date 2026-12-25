@@ -112,9 +112,23 @@ export interface CreateSessionInput {
   title?: string | null;
 }
 
+export interface SessionPageCursor {
+  updatedAt: Date;
+  createdAt: Date;
+  id: string;
+}
+
+export interface CreatedAtPageCursor {
+  createdAt: Date;
+  id: string;
+}
+
 export interface SessionRepository {
   findById(id: string): Promise<SessionRecord | null>;
-  listByUser(userId: string, options?: { agentId?: AgentId; limit?: number }): Promise<SessionRecord[]>;
+  listByUser(
+    userId: string,
+    options?: { agentId?: AgentId; limit?: number; before?: SessionPageCursor },
+  ): Promise<SessionRecord[]>;
   /** 幂等创建会话；若 id 已存在则返回原记录（调用方负责归属校验）。 */
   getOrCreate(input: CreateSessionInput): Promise<SessionRecord>;
   /** 更新标题或刷新 updated_at；patch 为空时只刷新 updated_at。 */
@@ -154,7 +168,11 @@ export interface CreateMessageInput {
 export interface MessageRepository {
   create(input: CreateMessageInput): Promise<MessageRecord>;
   findById(id: string): Promise<MessageRecord | null>;
-  listBySession(sessionId: string, options?: { limit?: number }): Promise<MessageRecord[]>;
+  /** 按时间正序返回；提供 limit 时返回最近 limit 条，提供 before 时只返回更早的消息。 */
+  listBySession(
+    sessionId: string,
+    options?: { limit?: number; before?: CreatedAtPageCursor },
+  ): Promise<MessageRecord[]>;
   deleteBySession(sessionId: string): Promise<number>;
 }
 
@@ -322,7 +340,10 @@ export interface QuotaRepository {
     refId?: string | null;
     meta?: JsonObject | null;
   }): Promise<QuotaLedgerRecord>;
-  listLedger(userId: string, options?: { limit?: number }): Promise<QuotaLedgerRecord[]>;
+  listLedger(
+    userId: string,
+    options?: { limit?: number; before?: CreatedAtPageCursor },
+  ): Promise<QuotaLedgerRecord[]>;
   setPlan(input: QuotaAccountContext & { plan: PlanId }): Promise<QuotaAccountRecord>;
 }
 

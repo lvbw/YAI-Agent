@@ -26,6 +26,7 @@ function mapShare(row: ShareRow): ShareRecord {
     messages: Array.isArray(payload.messages) ? payload.messages : [],
     ...(payload.sources ? { sources: payload.sources } : {}),
     ...(payload.artifact ? { artifact: payload.artifact } : {}),
+    ...(payload.hideAttachments ? { hideAttachments: true } : {}),
   };
   return {
     token: row.token,

@@ -30,6 +30,8 @@ export interface ShareSnapshot {
   messages: ShareMessage[];
   sources?: z.infer<typeof SourceSchema>[];
   artifact?: z.infer<typeof ArtifactSchema>;
+  /** 分享者选择隐藏附件与文档引用（快照中不保留文档分块来源）。 */
+  hideAttachments?: boolean;
 }
 
 export interface CreateShareResponse {

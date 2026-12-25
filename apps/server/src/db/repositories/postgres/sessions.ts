@@ -39,7 +39,11 @@ export function createPostgresSessionRepository(pool: Pool): SessionRepository {
         params.push(options.agentId);
         sql += ` AND agent_id = $${params.length}`;
       }
-      sql += ' ORDER BY updated_at DESC, created_at DESC';
+      if (options.before) {
+        params.push(options.before.updatedAt, options.before.createdAt, options.before.id);
+        sql += ` AND (updated_at, created_at, id) < ($${params.length - 2}::timestamptz, $${params.length - 1}::timestamptz, $${params.length}::text)`;
+      }
+      sql += ' ORDER BY updated_at DESC, created_at DESC, id DESC';
       if (options.limit !== undefined) {
         params.push(options.limit);
         sql += ` LIMIT $${params.length}`;

@@ -34,7 +34,16 @@ export interface QuotaLedgerEntry {
 
 export interface QuotaLedgerResponse {
   entries: QuotaLedgerEntry[];
+  /** 下一页（更早流水）的游标；为 null 表示已到末尾。 */
+  nextCursor: string | null;
 }
+
+/** 额度流水查询：limit 1–100（默认 50）；cursor 为上一页返回的 nextCursor（不透明字符串）。 */
+export const ListQuotaLedgerQuerySchema = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  cursor: z.string().min(1).max(512).optional(),
+});
+export type ListQuotaLedgerQuery = z.infer<typeof ListQuotaLedgerQuerySchema>;
 
 // ---------------------------------------------------------------------------
 // 会话与消息云同步
@@ -56,11 +65,15 @@ export type UpdateSessionRequest = z.infer<typeof UpdateSessionRequestSchema>;
 export const ListSessionsQuerySchema = z.strictObject({
   agentId: AgentIdSchema.optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  /** 上一页返回的 nextCursor（不透明字符串，用于继续向更早的会话分页）。 */
+  cursor: z.string().min(1).max(512).optional(),
 });
 export type ListSessionsQuery = z.infer<typeof ListSessionsQuerySchema>;
 
 export const ListMessagesQuerySchema = z.strictObject({
   limit: z.coerce.number().int().min(1).max(200).optional(),
+  /** 上一页返回的 nextCursor（不透明字符串，用于继续向更早的消息分页）。 */
+  cursor: z.string().min(1).max(512).optional(),
 });
 export type ListMessagesQuery = z.infer<typeof ListMessagesQuerySchema>;
 
@@ -93,6 +106,8 @@ export interface SessionMessage {
 
 export interface SessionListResponse {
   sessions: SessionSummary[];
+  /** 下一页（更早更新）的游标；为 null 表示已到末尾。 */
+  nextCursor: string | null;
 }
 
 export interface SessionResponse {
@@ -102,4 +117,6 @@ export interface SessionResponse {
 export interface SessionMessagesResponse {
   session: SessionSummary;
   messages: SessionMessage[];
+  /** 下一页（更早消息）的游标；为 null 表示已到该会话最早一条。 */
+  nextCursor: string | null;
 }

@@ -164,6 +164,234 @@ describe('guest experience (1 builtin general chat)', () => {
   });
 });
 
+describe('account pagination and share options', () => {
+  it('paginates sessions with opaque cursor and keeps full-list ordering stable', async () => {
+    const { app } = await createTestApp();
+    const owner = await login(app, '13800006101');
+    for (let index = 0; index < 5; index += 1) {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions',
+        headers: bearer(owner.token),
+        payload: { id: `session_page_${index}`, agentId: 'general', title: `会话 ${index}` },
+      });
+      expect(created.statusCode).toBe(201);
+    }
+
+    const full = await app.inject({
+      method: 'GET',
+      url: '/api/v1/sessions?limit=100',
+      headers: bearer(owner.token),
+    });
+    expect(full.statusCode).toBe(200);
+    const fullIds = (full.json().sessions as Array<{ id: string }>).map((session) => session.id);
+    expect(fullIds).toHaveLength(5);
+    expect(full.json().nextCursor).toBeNull();
+
+    const paginatedIds: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const url: string = `/api/v1/sessions?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const page = await app.inject({ method: 'GET', url, headers: bearer(owner.token) });
+      expect(page.statusCode).toBe(200);
+      const body = page.json() as { sessions: Array<{ id: string }>; nextCursor: string | null };
+      expect(body.sessions.length).toBeLessThanOrEqual(2);
+      paginatedIds.push(...body.sessions.map((session) => session.id));
+      cursor = body.nextCursor;
+      pages += 1;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(3);
+    expect(cursor).toBeNull();
+    expect(paginatedIds).toEqual(fullIds);
+
+    const invalidCursor = await app.inject({
+      method: 'GET',
+      url: '/api/v1/sessions?limit=2&cursor=not-a-real-cursor',
+      headers: bearer(owner.token),
+    });
+    expect(invalidCursor.statusCode).toBe(400);
+    expect(invalidCursor.json().error.code).toBe('INVALID_REQUEST');
+    await app.close();
+  });
+
+  it('paginates messages backward while returning each page in ascending time order', async () => {
+    const { app, repositories } = await createTestApp();
+    const owner = await login(app, '13800006102');
+    const sessionId = 'session_messages_page';
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/sessions',
+      headers: bearer(owner.token),
+      payload: { id: sessionId, agentId: 'general' },
+    });
+    const ids = [
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+      '00000000-0000-4000-8000-000000000004',
+      '00000000-0000-4000-8000-000000000005',
+    ];
+    for (let index = 0; index < ids.length; index += 1) {
+      await repositories.messages.create({
+        id: ids[index]!,
+        sessionId,
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: `消息 ${index + 1}`,
+      });
+    }
+
+    const first = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/messages?limit=2`,
+      headers: bearer(owner.token),
+    });
+    expect(first.statusCode).toBe(200);
+    const firstBody = first.json() as { messages: Array<{ id: string }>; nextCursor: string | null };
+    expect(firstBody.messages.map((message) => message.id)).toEqual([ids[3], ids[4]]);
+    expect(firstBody.nextCursor).toBeTruthy();
+
+    const second = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/messages?limit=2&cursor=${encodeURIComponent(firstBody.nextCursor!)}`,
+      headers: bearer(owner.token),
+    });
+    const secondBody = second.json() as { messages: Array<{ id: string }>; nextCursor: string | null };
+    expect(secondBody.messages.map((message) => message.id)).toEqual([ids[1], ids[2]]);
+    expect(secondBody.nextCursor).toBeTruthy();
+
+    const third = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/messages?limit=2&cursor=${encodeURIComponent(secondBody.nextCursor!)}`,
+      headers: bearer(owner.token),
+    });
+    const thirdBody = third.json() as { messages: Array<{ id: string }>; nextCursor: string | null };
+    expect(thirdBody.messages.map((message) => message.id)).toEqual([ids[0]]);
+    expect(thirdBody.nextCursor).toBeNull();
+
+    const invalidCursor = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/messages?limit=2&cursor=bad-cursor`,
+      headers: bearer(owner.token),
+    });
+    expect(invalidCursor.statusCode).toBe(400);
+    expect(invalidCursor.json().error.code).toBe('INVALID_REQUEST');
+    await app.close();
+  });
+
+  it('paginates quota ledger descending with cursor and rejects invalid cursor', async () => {
+    const { app, repositories } = await createTestApp();
+    const owner = await login(app, '13800006103');
+    const periodStart = new Date('2026-12-01T00:00:00.000Z');
+    for (let index = 0; index < 5; index += 1) {
+      await repositories.quota.appendLedger({
+        userId: owner.user.id,
+        periodStart,
+        delta: index,
+        reason: 'charge',
+        meta: { index },
+      });
+    }
+
+    const full = await app.inject({
+      method: 'GET',
+      url: '/api/v1/quota/ledger?limit=100',
+      headers: bearer(owner.token),
+    });
+    expect(full.statusCode).toBe(200);
+    const fullIds = (full.json().entries as Array<{ id: string }>).map((entry) => entry.id);
+    expect(fullIds).toHaveLength(5);
+    expect(full.json().nextCursor).toBeNull();
+
+    const paginatedIds: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const url: string = `/api/v1/quota/ledger?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const page = await app.inject({ method: 'GET', url, headers: bearer(owner.token) });
+      expect(page.statusCode).toBe(200);
+      const body = page.json() as { entries: Array<{ id: string }>; nextCursor: string | null };
+      expect(body.entries.length).toBeLessThanOrEqual(2);
+      paginatedIds.push(...body.entries.map((entry) => entry.id));
+      cursor = body.nextCursor;
+      pages += 1;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(3);
+    expect(cursor).toBeNull();
+    expect(paginatedIds).toEqual(fullIds);
+
+    const invalidCursor = await app.inject({
+      method: 'GET',
+      url: '/api/v1/quota/ledger?limit=2&cursor=bad-cursor',
+      headers: bearer(owner.token),
+    });
+    expect(invalidCursor.statusCode).toBe(400);
+    expect(invalidCursor.json().error.code).toBe('INVALID_REQUEST');
+    await app.close();
+  });
+
+  it('applies hideAttachments on share snapshot and rejects non-boolean values', async () => {
+    const { app } = await createTestApp();
+    const owner = await login(app, '13800006104');
+    const payload = {
+      title: '文档回答',
+      messages: [
+        { role: 'user', text: '文件讲了什么？' },
+        { role: 'assistant', text: '结论如下', modelName: 'YAI 深度' },
+      ],
+      sources: [
+        { id: 'web-1', title: '公开来源', domain: 'example.com', url: 'https://example.com' },
+        {
+          id: 'doc-1',
+          title: '内部文件.pdf',
+          attachmentId: 'att_secret',
+          page: 3,
+          quote: '不应出现在分享中的原文摘录',
+        },
+      ],
+    };
+    const hidden = await app.inject({
+      method: 'POST',
+      url: '/api/v1/shares',
+      headers: bearer(owner.token),
+      payload: { ...payload, hideAttachments: true },
+    });
+    expect(hidden.statusCode).toBe(201);
+    const hiddenToken = (hidden.json() as { token: string }).token;
+    const hiddenSnapshot = await app.inject({ method: 'GET', url: `/api/v1/shares/${hiddenToken}` });
+    expect(hiddenSnapshot.statusCode).toBe(200);
+    const hiddenBody = hiddenSnapshot.json();
+    expect(hiddenBody).toMatchObject({ hideAttachments: true });
+    expect(hiddenBody.sources).toEqual([
+      { id: 'web-1', title: '公开来源', domain: 'example.com', url: 'https://example.com' },
+    ]);
+    expect(JSON.stringify(hiddenBody)).not.toContain('att_secret');
+    expect(JSON.stringify(hiddenBody)).not.toContain('不应出现在分享中的原文摘录');
+
+    const visible = await app.inject({
+      method: 'POST',
+      url: '/api/v1/shares',
+      headers: bearer(owner.token),
+      payload,
+    });
+    expect(visible.statusCode).toBe(201);
+    const visibleToken = (visible.json() as { token: string }).token;
+    const visibleSnapshot = await app.inject({ method: 'GET', url: `/api/v1/shares/${visibleToken}` });
+    expect(visibleSnapshot.json().sources).toHaveLength(2);
+    expect(visibleSnapshot.json()).not.toHaveProperty('hideAttachments');
+
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/v1/shares',
+      headers: bearer(owner.token),
+      payload: { ...payload, hideAttachments: 'yes' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error.code).toBe('INVALID_REQUEST');
+    await app.close();
+  });
+});
+
 describe('account cloud sync: sessions, messages and share list', () => {
   it('creates, lists, updates, deletes sessions and enforces ownership', async () => {
     const { app } = await createTestApp();

@@ -64,6 +64,8 @@ export function ChatScreen({ controller }: { controller: AppController }) {
   const percent = quotaPercent(state.quota);
   const lastMessage = session.messages[session.messages.length - 1];
   const scrollKey = `${session.id}:${session.messages.length}:${lastMessage?.text.length ?? 0}:${lastMessage?.status ?? ''}`;
+  const serverSessionId = session.serverSessionId;
+  const canLoadOlder = Boolean(serverSessionId && controller.historyCursors[serverSessionId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -191,6 +193,31 @@ export function ChatScreen({ controller }: { controller: AppController }) {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
+        {canLoadOlder || controller.olderMessagesLoading || controller.olderMessagesError ? (
+          <View style={styles.olderBox}>
+            {controller.olderMessagesError ? (
+              <Text style={styles.olderError}>{controller.olderMessagesError}</Text>
+            ) : null}
+            <Pressable
+              style={styles.olderButton}
+              onPress={controller.loadOlderMessages}
+              disabled={controller.olderMessagesLoading}
+              accessibilityLabel="加载更早的云端消息"
+            >
+              {controller.olderMessagesLoading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : null}
+              <Text style={styles.olderButtonText}>
+                {controller.olderMessagesLoading
+                  ? '正在加载更早消息…'
+                  : controller.olderMessagesError
+                    ? '重试加载更早消息'
+                    : '加载更早的云端消息'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {session.messages.length === 0 ? (
           <View style={styles.welcome}>
             <Text style={styles.welcomeEyebrow}>{agent.name.toUpperCase()}</Text>
@@ -231,6 +258,7 @@ export function ChatScreen({ controller }: { controller: AppController }) {
               onCopy={controller.copyMessage}
               onExport={(text) => void controller.exportMessage(text)}
               onRegenerate={controller.regenerate}
+              onShareMessage={controller.shareMessage}
               onErrorAction={controller.handleErrorAction}
               onOpenSource={controller.openSourceDetail}
               onOpenArtifact={controller.openArtifactPreview}
@@ -406,6 +434,20 @@ const styles = StyleSheet.create({
   },
   guideButtonText: { fontSize: 12, color: colors.white, fontWeight: '600' },
   messages: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  olderBox: { alignItems: 'center', gap: 4, marginBottom: spacing.sm },
+  olderButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  olderButtonText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
+  olderError: { fontSize: 11, color: colors.danger },
   welcome: { gap: spacing.sm, paddingTop: spacing.lg },
   welcomeEyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
   welcomeTitle: { fontSize: 22, fontWeight: '700', color: colors.ink },

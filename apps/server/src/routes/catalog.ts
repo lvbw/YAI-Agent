@@ -3,6 +3,7 @@ import {
   AGENTS,
   BUILTIN_MODELS,
   ERROR_CODES,
+  ListQuotaLedgerQuerySchema,
   P1_AGENTS,
   type QuotaLedgerEntry,
   type QuotaLedgerResponse,
@@ -30,20 +31,26 @@ export function registerCatalogRoutes(
     return deps.quota.getSummary(userId);
   });
 
-  /** 额度流水：预估 / 实扣 / 停止 / 失败 / 套餐调整 / 退回。 */
+  /** 额度流水：预估 / 实扣 / 停止 / 失败 / 套餐调整 / 退回；支持游标分页。 */
   app.get('/api/v1/quota/ledger', async (request): Promise<QuotaLedgerResponse> => {
     const userId = await requireUserId(request, deps.auth);
-    const rawLimit = (request.query as { limit?: unknown } | undefined)?.limit;
-    let limit = 50;
-    if (rawLimit !== undefined) {
-      const parsed = Number(rawLimit);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
-        throw new AppError(ERROR_CODES.INVALID_REQUEST, 'limit 需为 1–100 的整数', { statusCode: 400 });
-      }
-      limit = parsed;
+    const parsed = ListQuotaLedgerQuerySchema.safeParse(request.query ?? {});
+    if (!parsed.success) {
+      throw new AppError(ERROR_CODES.INVALID_REQUEST, 'limit 需为 1–100 的整数，cursor 需为有效游标', {
+        statusCode: 400,
+        details: {
+          issues: parsed.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
+      });
     }
-    const entries = await deps.quota.listLedger(userId, { limit });
-    const response: QuotaLedgerEntry[] = entries.map((entry) => ({
+    const page = await deps.quota.listLedgerPage(userId, {
+      limit: parsed.data.limit ?? 50,
+      ...(parsed.data.cursor ? { cursor: parsed.data.cursor } : {}),
+    });
+    const entries: QuotaLedgerEntry[] = page.entries.map((entry) => ({
       id: entry.id,
       delta: entry.delta,
       reason: entry.reason,
@@ -52,6 +59,6 @@ export function registerCatalogRoutes(
       periodStart: entry.periodStart.toISOString(),
       createdAt: entry.createdAt.toISOString(),
     }));
-    return { entries: response };
+    return { entries, nextCursor: page.nextCursor };
   });
 }

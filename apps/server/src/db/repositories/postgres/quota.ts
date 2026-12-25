@@ -166,14 +166,21 @@ export function createPostgresQuotaRepository(pool: Pool): QuotaRepository {
     },
 
     async listLedger(userId, options = {}) {
+      const params: unknown[] = [userId];
+      let where = 'WHERE user_id = $1';
+      if (options.before) {
+        params.push(options.before.createdAt, options.before.id);
+        where += ` AND (created_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+      }
       const limit = options.limit ?? 50;
+      params.push(limit);
       const result = await query<QuotaLedgerRow>(
         pool,
         `SELECT * FROM quota_ledger
-         WHERE user_id = $1
+         ${where}
          ORDER BY created_at DESC, id DESC
-         LIMIT $2`,
-        [userId, limit],
+         LIMIT $${params.length}`,
+        params,
       );
       return result.rows.map(mapLedger);
     },

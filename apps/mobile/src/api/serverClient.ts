@@ -6,6 +6,7 @@ import {
   CreateSessionRequestSchema,
   CreateShareRequestSchema,
   ListMessagesQuerySchema,
+  ListQuotaLedgerQuerySchema,
   ListSessionsQuerySchema,
   SubscriptionRestoreRequestSchema,
   SubscriptionVerifyRequestSchema,
@@ -27,6 +28,7 @@ import {
   type FetchLike,
   type GuestSessionResponse,
   type ListMessagesQuery,
+  type ListQuotaLedgerQuery,
   type ListSessionsQuery,
   type QuotaLedgerResponse,
   type QuotaSummary,
@@ -264,18 +266,28 @@ export class ServerClient {
     return this.authorizedJson<QuotaSummary>('/api/v1/quota', { method: 'GET' });
   }
 
-  async getQuotaLedger(limit?: number): Promise<QuotaLedgerResponse> {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
-      throw new ApiError('INVALID_REQUEST', 'limit 需为 1–100 的整数', { status: 400 });
+  /**
+   * 额度流水（支持 limit + cursor 游标分页）。
+   * 兼容旧调用：传 number 仍按 limit 处理；传对象按 strict query 校验。
+   */
+  async getQuotaLedger(query: number | ListQuotaLedgerQuery = {}): Promise<QuotaLedgerResponse> {
+    let payload: ListQuotaLedgerQuery;
+    if (typeof query === 'number') {
+      if (!Number.isInteger(query) || query < 1 || query > 100) {
+        throw new ApiError('INVALID_REQUEST', 'limit 需为 1–100 的整数', { status: 400 });
+      }
+      payload = { limit: query };
+    } else {
+      payload = this.validate(ListQuotaLedgerQuerySchema.safeParse(query));
     }
-    const query = this.queryString({ limit });
-    return this.authorizedJson<QuotaLedgerResponse>(`/api/v1/quota/ledger${query}`, { method: 'GET' });
+    const qs = this.queryString({ limit: payload.limit, cursor: payload.cursor });
+    return this.authorizedJson<QuotaLedgerResponse>(`/api/v1/quota/ledger${qs}`, { method: 'GET' });
   }
 
-  /** 跨设备会话列表：按更新时间倒序，可按智能体过滤；仅返回当前登录用户会话。 */
+  /** 跨设备会话列表：按更新时间倒序，可按智能体过滤，支持 cursor 游标分页；仅返回当前登录用户会话。 */
   async listSessions(query: ListSessionsQuery = {}): Promise<SessionListResponse> {
     const payload = this.validate(ListSessionsQuerySchema.safeParse(query));
-    const qs = this.queryString({ agentId: payload.agentId, limit: payload.limit });
+    const qs = this.queryString({ agentId: payload.agentId, limit: payload.limit, cursor: payload.cursor });
     return this.authorizedJson<SessionListResponse>(`/api/v1/sessions${qs}`, { method: 'GET' });
   }
 
@@ -291,7 +303,7 @@ export class ServerClient {
   async getSessionMessages(sessionId: string, query: ListMessagesQuery = {}): Promise<SessionMessagesResponse> {
     if (!sessionId.trim()) throw new ApiError('INVALID_REQUEST', '会话 id 不能为空', { status: 400 });
     const payload = this.validate(ListMessagesQuerySchema.safeParse(query));
-    const qs = this.queryString({ limit: payload.limit });
+    const qs = this.queryString({ limit: payload.limit, cursor: payload.cursor });
     return this.authorizedJson<SessionMessagesResponse>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages${qs}`,
       { method: 'GET' },

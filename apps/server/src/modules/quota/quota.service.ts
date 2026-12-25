@@ -8,11 +8,18 @@ import {
   type QuotaSummary,
 } from '@yai/shared';
 import { AppError } from '../../lib/errors';
+import { decodeCursor, encodeCursor, type CursorSpec } from '../../lib/pagination';
 import type {
   QuotaAccountRecord,
   QuotaLedgerRecord,
   QuotaRepository,
 } from '../../db/repositories';
+
+const LEDGER_CURSOR_SPEC: CursorSpec = {
+  keys: ['createdAt', 'id'],
+  dateKeys: ['createdAt'],
+  uuidKeys: ['id'],
+};
 
 export interface QuotaServiceOptions {
   repository: QuotaRepository;
@@ -152,8 +159,40 @@ export class QuotaService {
     });
   }
 
-  async listLedger(userId: string, options?: { limit?: number }): Promise<QuotaLedgerRecord[]> {
-    return this.repository.listLedger(userId, options);
+  /** 额度流水分页：按时间倒序，返回 nextCursor 供继续拉取更早流水。 */
+  async listLedgerPage(
+    userId: string,
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<{ entries: QuotaLedgerRecord[]; nextCursor: string | null }> {
+    const decoded = decodeCursor(options.cursor, LEDGER_CURSOR_SPEC);
+    const before = decoded
+      ? { createdAt: new Date(decoded.createdAt!), id: decoded.id! }
+      : undefined;
+    const limit = options.limit ?? 50;
+    const records = await this.repository.listLedger(userId, {
+      limit: limit + 1,
+      ...(before ? { before } : {}),
+    });
+    if (records.length > limit) {
+      const entries = records.slice(0, limit);
+      const last = entries[entries.length - 1]!;
+      return {
+        entries,
+        nextCursor: encodeCursor({
+          createdAt: last.createdAt.toISOString(),
+          id: last.id,
+        }),
+      };
+    }
+    return { entries: records, nextCursor: null };
+  }
+
+  /** 兼容既有调用：只返回当前页流水数组。 */
+  async listLedger(
+    userId: string,
+    options?: { limit?: number; cursor?: string },
+  ): Promise<QuotaLedgerRecord[]> {
+    return (await this.listLedgerPage(userId, options)).entries;
   }
 
   async setPlan(userId: string, plan: PlanId): Promise<QuotaSummary> {

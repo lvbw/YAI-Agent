@@ -72,11 +72,15 @@ export function registerSessionRoutes(
   app.get('/api/v1/sessions', async (request): Promise<SessionListResponse> => {
     const session = await requireAuth(request, deps.auth);
     const query = parseInput(ListSessionsQuerySchema, request.query);
-    const sessions = await deps.conversations.listSessions(session.userId, {
+    const page = await deps.conversations.listSessionsPage(session.userId, {
       ...(query.agentId ? { agentId: query.agentId } : {}),
       ...(query.limit ? { limit: query.limit } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
     });
-    return { sessions: sessions.map(toSessionSummary) };
+    return {
+      sessions: page.sessions.map(toSessionSummary),
+      nextCursor: page.nextCursor,
+    };
   });
 
   app.post('/api/v1/sessions', async (request, reply): Promise<SessionResponse> => {
@@ -118,12 +122,14 @@ export function registerSessionRoutes(
     const session = await requireAuth(request, deps.auth);
     const { id } = request.params as { id: string };
     const query = parseInput(ListMessagesQuerySchema, request.query);
-    const result = await deps.conversations.listSessionMessages(session.userId, id, {
+    const page = await deps.conversations.listSessionMessagesPage(session.userId, id, {
       ...(query.limit ? { limit: query.limit } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
     });
     return {
-      session: toSessionSummary(result.session),
-      messages: result.messages.map(toSessionMessage),
+      session: toSessionSummary(page.session),
+      messages: page.messages.map(toSessionMessage),
+      nextCursor: page.nextCursor,
     };
   });
 }
