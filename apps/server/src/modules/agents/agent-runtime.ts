@@ -1,17 +1,22 @@
 import {
   ERROR_CODES,
+  assemblePrompt,
   getAgent,
   getBuiltinModel,
+  type AssembledPrompt,
   type BuiltinChatRequest,
   type ChatMessage,
   type ChatStreamEvent,
   type ErrorAction,
+  type MessageMeta,
+  type Persona,
   type TaskStep,
 } from '@yai/shared';
 import { AppError, getAbortQuota, isAbortError } from '../../lib/errors';
 import { sleep } from '../../lib/sse';
 import type { ArtifactService } from '../artifacts/artifact.service';
 import {
+  DOCUMENT_SYSTEM_PROMPT,
   buildDocumentPrompt,
   buildDocumentSources,
   composeMockAnswer,
@@ -21,7 +26,7 @@ import {
 } from '../documents/document-answer';
 import type { DocumentService } from '../documents/document.service';
 import type { ModelGateway } from '../models/model-gateway';
-import type { ResearchService } from '../research/research.service';
+import { RESEARCH_SYSTEM_PROMPT, type ResearchService } from '../research/research.service';
 
 export interface AgentRunContext {
   userId: string;
@@ -29,6 +34,8 @@ export interface AgentRunContext {
   messageId: string;
   signal: AbortSignal;
   emit: (event: ChatStreamEvent) => void;
+  /** v1.1：登录用户的人设（游客 / 未设置为空）；由服务端按账号读取，客户端不可伪造。 */
+  persona?: Persona | null;
 }
 
 export interface AgentRunError {
@@ -45,7 +52,11 @@ export interface AgentRunResult {
   inputTokens?: number;
   outputTokens?: number;
   error?: AgentRunError;
+  /** v1.1 消息元数据快照（人设标签 / 记忆条数 / 提示词版本），SSE 与落库共用。 */
+  meta: MessageMeta;
 }
+
+type AgentRunCoreResult = Omit<AgentRunResult, 'meta'>;
 
 export interface AgentRuntimeDeps {
   gateway: ModelGateway;
@@ -57,9 +68,6 @@ export interface AgentRuntimeDeps {
   documentTopK: number;
   documentMaxDistance: number;
 }
-
-const GENERAL_SYSTEM_PROMPT =
-  '你是 YAI 通用助手。回答准确、简洁、可执行；不确定时明确说明，不编造事实或来源。';
 
 function lastUserContent(messages: ChatMessage[]): string {
   const found = [...messages].reverse().find((message) => message.role === 'user');
@@ -131,6 +139,23 @@ export class AgentRuntime {
   async run(request: BuiltinChatRequest, ctx: AgentRunContext): Promise<AgentRunResult> {
     const agent = getAgent(request.agentId);
     const model = getBuiltinModel(request.modelId);
+    // 统一提示词编排：安全 → 任务契约 → 自建（P1）→ 人设 → 记忆（P1）→ 风格 → 任务上下文
+    const taskContract =
+      agent.id === 'research'
+        ? RESEARCH_SYSTEM_PROMPT
+        : agent.id === 'document'
+          ? DOCUMENT_SYSTEM_PROMPT
+          : undefined;
+    const assembled = assemblePrompt({
+      agentId: agent.id,
+      persona: ctx.persona ?? null,
+      ...(taskContract ? { taskContract } : {}),
+    });
+    const meta: MessageMeta = {
+      ...(assembled.personaLabel ? { personaLabel: assembled.personaLabel } : {}),
+      ...(assembled.memoryCount > 0 ? { memoryCount: assembled.memoryCount } : {}),
+      promptVersion: assembled.version,
+    };
     ctx.emit({
       type: 'message.started',
       messageId: ctx.messageId,
@@ -138,19 +163,28 @@ export class AgentRuntime {
       agentId: agent.id,
       modelId: model.id,
       createdAt: new Date().toISOString(),
+      meta,
     });
 
-    if (agent.id === 'research') return this.runResearch(request, ctx);
-    if (agent.id === 'document') return this.runDocument(request, ctx);
-    return this.runGeneral(request, ctx);
+    const result =
+      agent.id === 'research'
+        ? await this.runResearch(request, ctx, assembled)
+        : agent.id === 'document'
+          ? await this.runDocument(request, ctx, assembled)
+          : await this.runGeneral(request, ctx, assembled);
+    return { ...result, meta };
   }
 
-  private async runGeneral(request: BuiltinChatRequest, ctx: AgentRunContext): Promise<AgentRunResult> {
+  private async runGeneral(
+    request: BuiltinChatRequest,
+    ctx: AgentRunContext,
+    assembled: AssembledPrompt,
+  ): Promise<AgentRunCoreResult> {
     let emitted = false;
     try {
       const output = await this.gateway.streamChat({
         modelId: request.modelId,
-        messages: [{ role: 'system', content: GENERAL_SYSTEM_PROMPT }, ...request.messages],
+        messages: [{ role: 'system', content: assembled.systemText }, ...request.messages],
         signal: ctx.signal,
         onDelta: (text) => {
           emitted = true;
@@ -193,7 +227,11 @@ export class AgentRuntime {
     }
   }
 
-  private async runResearch(request: BuiltinChatRequest, ctx: AgentRunContext): Promise<AgentRunResult> {
+  private async runResearch(
+    request: BuiltinChatRequest,
+    ctx: AgentRunContext,
+    assembled: AssembledPrompt,
+  ): Promise<AgentRunCoreResult> {
     const question = lastUserContent(request.messages);
     const topic = extractTopic(question);
     const minSources = this.research.minimumSources;
@@ -273,7 +311,8 @@ export class AgentRuntime {
         const output = await this.gateway.streamChat({
           modelId: request.modelId,
           messages: [
-            { role: 'system', content: prompt.system },
+            // 任务契约保留在 system；人设 / 风格作为低优先级块由 PromptAssembler 追加
+            { role: 'system', content: assembled.systemText },
             { role: 'user', content: prompt.user },
           ],
           signal: ctx.signal,
@@ -357,7 +396,11 @@ export class AgentRuntime {
     }
   }
 
-  private async runDocument(request: BuiltinChatRequest, ctx: AgentRunContext): Promise<AgentRunResult> {
+  private async runDocument(
+    request: BuiltinChatRequest,
+    ctx: AgentRunContext,
+    assembled: AssembledPrompt,
+  ): Promise<AgentRunCoreResult> {
     const question = lastUserContent(request.messages);
     const attachmentIds = request.attachmentIds ?? [];
     let currentStep: TaskStep | undefined;
@@ -489,7 +532,8 @@ export class AgentRuntime {
         const output = await this.gateway.streamChat({
           modelId: request.modelId,
           messages: [
-            { role: 'system', content: prompt.system },
+            // 任务契约保留在 system；人设 / 风格作为低优先级块由 PromptAssembler 追加
+            { role: 'system', content: assembled.systemText },
             { role: 'user', content: prompt.user },
           ],
           signal: ctx.signal,

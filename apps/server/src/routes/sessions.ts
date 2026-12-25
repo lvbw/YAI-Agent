@@ -57,6 +57,7 @@ function toSessionMessage(record: MessageRecord): SessionMessage {
     artifactId: record.artifactId,
     usage: record.usage,
     finishReason: record.finishReason,
+    ...(record.meta && Object.keys(record.meta).length > 0 ? { meta: record.meta } : {}),
     createdAt: record.createdAt.toISOString(),
   };
 }

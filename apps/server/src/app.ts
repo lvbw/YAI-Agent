@@ -3,7 +3,7 @@ import cors from '@fastify/cors';
 import { ZodError } from 'zod';
 import type { Pool } from 'pg';
 import { ERROR_CODES } from '@yai/shared';
-import type { Env } from './env';
+import { getFeatureFlags, type Env } from './env';
 import { createPool } from './db/pool';
 import { createPostgresRepositories, type Repositories } from './db/repositories';
 import { AppError } from './lib/errors';
@@ -17,6 +17,7 @@ import { UploadService } from './modules/documents/upload.service';
 import { GuestService } from './modules/guest/guest.service';
 import { createGateway } from './modules/models/create-gateway';
 import type { ModelGateway } from './modules/models/model-gateway';
+import { PersonalizationService } from './modules/personalization/personalization.service';
 import { QuotaService } from './modules/quota/quota.service';
 import { createResearchProviders } from './modules/research/create-research';
 import { ResearchService } from './modules/research/research.service';
@@ -29,8 +30,10 @@ import { registerArtifactRoutes } from './routes/artifacts';
 import { registerAuthRoutes } from './routes/auth';
 import { registerCatalogRoutes } from './routes/catalog';
 import { registerChatRoutes } from './routes/chat';
+import { registerConfigRoutes } from './routes/config';
 import { registerDocumentRoutes } from './routes/documents';
 import { registerHealthRoutes } from './routes/health';
+import { registerPersonalizationRoutes } from './routes/personalization';
 import { registerSessionRoutes } from './routes/sessions';
 import { registerShareRoutes } from './routes/shares';
 import { registerSubscriptionRoutes } from './routes/subscriptions';
@@ -48,6 +51,7 @@ export interface BuildAppOptions {
   auth?: AuthService;
   guest?: GuestService;
   subscriptions?: SubscriptionService;
+  personalization?: PersonalizationService;
   /** 测试可注入 IAP provider 替身；缺省按 env.IAP_MODE 创建（mock / live）。 */
   iapProviders?: IapProviderMap;
   /** 测试可注入替身；缺省按 env.DATABASE_URL 创建 Postgres 连接池与仓储。 */
@@ -88,7 +92,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   await app.register(cors, {
     origin: env.CORS_ORIGINS === '*' ? true : env.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['content-type', 'authorization'],
   });
 
@@ -169,6 +173,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       quota,
       providers: options.iapProviders ?? createIapProviders(env),
     });
+  const personalization =
+    options.personalization ?? new PersonalizationService({ repository: repositories.personalization });
+  const featureFlags = getFeatureFlags(env);
 
   const storage = options.storage ?? createStorage(env);
   const embedding = options.embedding ?? createEmbeddingProvider(env);
@@ -222,9 +229,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   registerHealthRoutes(app, { mode: env.YAI_MODEL_MODE, version: SERVER_VERSION });
+  registerConfigRoutes(app, { flags: featureFlags });
   registerAuthRoutes(app, { auth, guest });
   registerCatalogRoutes(app, { quota, auth, subscriptions });
-  registerChatRoutes(app, { quota, runtime, conversations, auth, guest, subscriptions });
+  registerChatRoutes(app, { quota, runtime, conversations, auth, guest, subscriptions, personalization });
+  registerPersonalizationRoutes(app, { personalization, auth, flags: featureFlags });
   registerShareRoutes(app, { shares, auth, env });
   registerUploadRoutes(app, { uploads, documents, auth });
   registerDocumentRoutes(app, { documents, auth });

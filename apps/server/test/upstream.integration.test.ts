@@ -71,6 +71,8 @@ function testEnv(overrides: Partial<Env> = {}): Env {
     YAI_CHUNK_SIZE: 800,
     YAI_CHUNK_OVERLAP: 100,
     YAI_PDF_FONT_PATH: '',
+    FEATURE_MEMORY: false,
+    FEATURE_CUSTOM_AGENTS: false,
     GUEST_SESSION_TTL_SECONDS: 86_400,
     GUEST_MAX_PER_IP_PER_HOUR: 20,
     IAP_MODE: 'mock',

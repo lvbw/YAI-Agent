@@ -1,4 +1,16 @@
-import type { AgentId, AuthChannel, PlanId, ShareSnapshot, Source, TaskStep, Usage } from '@yai/shared';
+import type {
+  AgentId,
+  AuthChannel,
+  MessageMeta,
+  PersonaStyle,
+  PlanId,
+  QuickCommandScope,
+  QuickCommandSource,
+  ShareSnapshot,
+  Source,
+  TaskStep,
+  Usage,
+} from '@yai/shared';
 
 /**
  * 仓储接口（Phase 2）：业务服务只依赖这些接口，Postgres 实现位于 ./postgres。
@@ -148,6 +160,8 @@ export interface MessageRecord {
   artifactId: string | null;
   usage: Usage | null;
   finishReason: FinishReason | null;
+  /** v1.1 消息元数据快照；旧消息为 {}。 */
+  meta: MessageMeta;
   createdAt: Date;
 }
 
@@ -163,6 +177,7 @@ export interface CreateMessageInput {
   artifactId?: string | null;
   usage?: Usage | null;
   finishReason?: FinishReason | null;
+  meta?: MessageMeta | null;
 }
 
 export interface MessageRepository {
@@ -429,6 +444,111 @@ export interface GuestRepository {
   consumeChat(id: string, now: Date): Promise<GuestSessionRecord | null>;
 }
 
+// ---------------------------------------------------------------------------
+// v1.1 个性化（P0：persona / settings / quick commands）
+// ---------------------------------------------------------------------------
+
+export interface PersonaRecord {
+  userId: string;
+  role: string;
+  style: PersonaStyle;
+  instructions: string;
+  version: number;
+  updatedAt: Date;
+}
+
+export interface PersonaUpdateInput {
+  role: string;
+  style: PersonaStyle;
+  instructions: string;
+  baseVersion?: number;
+}
+
+export type PersonaWriteResult =
+  | { status: 'ok'; persona: PersonaRecord }
+  | { status: 'conflict'; current: PersonaRecord };
+
+export interface PersonalizationSettingsRecord {
+  userId: string;
+  templatesSeeded: boolean;
+  memoryEnabled: boolean;
+  version: number;
+  updatedAt: Date;
+}
+
+export interface QuickCommandRecord {
+  id: string;
+  userId: string;
+  title: string;
+  content: string;
+  scope: QuickCommandScope;
+  source: QuickCommandSource;
+  sortOrder: number;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+  deletedAt: Date | null;
+}
+
+export interface QuickCommandPresetInput {
+  title: string;
+  content: string;
+  scope: QuickCommandScope;
+  source: 'preset';
+}
+
+export interface QuickCommandCreateInput {
+  title: string;
+  content: string;
+  scope: QuickCommandScope;
+}
+
+export interface QuickCommandUpdateInput {
+  title?: string;
+  content?: string;
+  scope?: QuickCommandScope;
+  baseVersion?: number;
+}
+
+export type QuickCommandCreateResult =
+  | { status: 'ok'; item: QuickCommandRecord }
+  | { status: 'limit'; limit: number };
+
+export type QuickCommandUpdateResult =
+  | { status: 'ok'; item: QuickCommandRecord }
+  | { status: 'not_found' }
+  | { status: 'conflict'; current: QuickCommandRecord };
+
+export type QuickCommandDeleteResult = { status: 'ok' } | { status: 'not_found' };
+
+export interface PersonalizationRepository {
+  /** 读取或按需 UPSERT 默认人设行（version=1，空值等价默认）。 */
+  getOrCreatePersona(userId: string): Promise<PersonaRecord>;
+  /** 事务内锁定人设行并校验 baseVersion；版本冲突返回服务端当前值。 */
+  updatePersona(userId: string, input: PersonaUpdateInput): Promise<PersonaWriteResult>;
+  getOrCreateSettings(userId: string): Promise<PersonalizationSettingsRecord>;
+  /**
+   * 列出有效快捷指令；首次调用在事务内播种 4 条预置并置 templates_seeded=true（幂等，删除后不复活）。
+   */
+  listQuickCommands(
+    userId: string,
+    presets: readonly QuickCommandPresetInput[],
+    limit: number,
+  ): Promise<QuickCommandRecord[]>;
+  /** 事务内对 settings 行加锁后校验有效条数上限（SELECT ... FOR UPDATE）。 */
+  createQuickCommand(
+    userId: string,
+    input: QuickCommandCreateInput,
+    limit: number,
+  ): Promise<QuickCommandCreateResult>;
+  updateQuickCommand(
+    userId: string,
+    id: string,
+    input: QuickCommandUpdateInput,
+  ): Promise<QuickCommandUpdateResult>;
+  deleteQuickCommand(userId: string, id: string): Promise<QuickCommandDeleteResult>;
+}
+
 /** 服务端数据层依赖集合，便于 buildApp 注入 Postgres 实现或测试替身。 */
 export interface Repositories {
   users: UserRepository;
@@ -442,4 +562,5 @@ export interface Repositories {
   subscriptions: SubscriptionRepository;
   auth: AuthRepository;
   guest: GuestRepository;
+  personalization: PersonalizationRepository;
 }

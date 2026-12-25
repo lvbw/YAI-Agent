@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   BuiltinChatRequestSchema,
   ERROR_CODES,
+  PROMPT_ASSEMBLY_VERSION,
   getBuiltinModel,
   type ChatStreamEvent,
   type Source,
@@ -16,6 +17,7 @@ import type { AgentRunResult, AgentRuntime } from '../modules/agents/agent-runti
 import type { AuthService } from '../modules/auth/auth.service';
 import type { ConversationService } from '../modules/conversations/conversation.service';
 import { GUEST_TOKEN_PREFIX, type GuestService } from '../modules/guest/guest.service';
+import type { PersonalizationService } from '../modules/personalization/personalization.service';
 import type { QuotaService } from '../modules/quota/quota.service';
 import type { SubscriptionService } from '../modules/subscriptions/subscription.service';
 
@@ -34,6 +36,7 @@ export function registerChatRoutes(
     auth: AuthService;
     guest: GuestService;
     subscriptions: SubscriptionService;
+    personalization?: PersonalizationService;
   },
 ): void {
   app.post('/api/v1/chat/stream', async (request, reply) => {
@@ -135,6 +138,12 @@ export function registerChatRoutes(
       writeSse(reply.raw, event);
     };
 
+    // 登录用户读取账号级人设用于提示词编排（游客 P0 个性化仅本机，不读取服务端人设）
+    const persona =
+      principal.kind === 'user' && deps.personalization
+        ? await deps.personalization.getPersonaForPrompt(principal.userId)
+        : null;
+
     let result: AgentRunResult;
     try {
       result = await deps.runtime.run(body, {
@@ -143,12 +152,14 @@ export function registerChatRoutes(
         messageId,
         signal: controller.signal,
         emit,
+        ...(persona ? { persona } : {}),
       });
     } catch (error) {
       request.log.error({ err: error }, 'agent runtime failed');
       result = {
         finishReason: 'error',
         quotaCharged: 0,
+        meta: { promptVersion: PROMPT_ASSEMBLY_VERSION },
         error: {
           code: ERROR_CODES.INTERNAL_ERROR,
           message: '服务暂时不可用，请稍后重试',
@@ -210,6 +221,7 @@ export function registerChatRoutes(
           artifactId: artifactId ?? null,
           usage,
           finishReason: result.finishReason,
+          meta: result.meta,
         });
       } catch (error) {
         request.log.error({ err: error }, 'persist assistant message failed');

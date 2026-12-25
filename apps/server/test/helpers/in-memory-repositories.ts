@@ -10,6 +10,9 @@ import type {
   GuestSessionRecord,
   JsonObject,
   MessageRecord,
+  PersonaRecord,
+  PersonalizationSettingsRecord,
+  QuickCommandRecord,
   QuotaAccountRecord,
   QuotaLedgerRecord,
   Repositories,
@@ -60,6 +63,9 @@ export function createInMemoryRepositories(): Repositories {
   const authCodes = new Map<string, AuthCodeRecord>();
   const authSessions = new Map<string, AuthSessionRecord>();
   const guestSessions = new Map<string, GuestSessionRecord>();
+  const personas = new Map<string, PersonaRecord>();
+  const settings = new Map<string, PersonalizationSettingsRecord>();
+  const quickCommands = new Map<string, QuickCommandRecord>();
 
   // 单调递增时间，避免同一毫秒内连续写入时排序不稳定（接近 Postgres 的行级时间精度）。
   let lastTimestamp = 0;
@@ -287,6 +293,7 @@ export function createInMemoryRepositories(): Repositories {
           artifactId: input.artifactId ?? null,
           usage: (input.usage ?? null) as Usage | null,
           finishReason: input.finishReason ?? null,
+          meta: input.meta ?? {},
           createdAt: now(),
         };
         messages.set(id, record);
@@ -653,6 +660,179 @@ export function createInMemoryRepositories(): Repositories {
         found.remainingChats -= 1;
         found.updatedAt = now();
         return { ...found };
+      },
+    },
+    personalization: {
+      async getOrCreatePersona(userId) {
+        ensureUser(userId);
+        const existing = personas.get(userId);
+        if (existing) return { ...existing };
+        const timestamp = now();
+        const created: PersonaRecord = {
+          userId,
+          role: '',
+          style: 'default',
+          instructions: '',
+          version: 1,
+          updatedAt: timestamp,
+        };
+        personas.set(userId, created);
+        return { ...created };
+      },
+      async updatePersona(userId, input) {
+        ensureUser(userId);
+        let existing = personas.get(userId);
+        if (!existing) {
+          const timestamp = now();
+          existing = {
+            userId,
+            role: '',
+            style: 'default',
+            instructions: '',
+            version: 1,
+            updatedAt: timestamp,
+          };
+          personas.set(userId, existing);
+        }
+        if (input.baseVersion !== undefined && input.baseVersion !== existing.version) {
+          return { status: 'conflict', current: { ...existing } };
+        }
+        const timestamp = now();
+        const next: PersonaRecord = {
+          userId,
+          role: input.role,
+          style: input.style,
+          instructions: input.instructions,
+          version: existing.version + 1,
+          updatedAt: timestamp,
+        };
+        personas.set(userId, next);
+        return { status: 'ok', persona: { ...next } };
+      },
+      async getOrCreateSettings(userId) {
+        ensureUser(userId);
+        const existing = settings.get(userId);
+        if (existing) return { ...existing };
+        const timestamp = now();
+        const created: PersonalizationSettingsRecord = {
+          userId,
+          templatesSeeded: false,
+          memoryEnabled: true,
+          version: 1,
+          updatedAt: timestamp,
+        };
+        settings.set(userId, created);
+        return { ...created };
+      },
+      async listQuickCommands(userId, presets, limit) {
+        ensureUser(userId);
+        let current = settings.get(userId);
+        if (!current) {
+          const timestamp = now();
+          current = {
+            userId,
+            templatesSeeded: false,
+            memoryEnabled: true,
+            version: 1,
+            updatedAt: timestamp,
+          };
+          settings.set(userId, current);
+        }
+        if (!current.templatesSeeded) {
+          const activeCount = [...quickCommands.values()].filter(
+            (item) => item.userId === userId && !item.deletedAt,
+          ).length;
+          const toSeed = presets.slice(0, Math.max(0, limit - activeCount));
+          toSeed.forEach((preset, index) => {
+            const id = randomUUID();
+            const timestamp = now();
+            quickCommands.set(id, {
+              id,
+              userId,
+              title: preset.title,
+              content: preset.content,
+              scope: preset.scope,
+              source: 'preset',
+              sortOrder: index + 1,
+              version: 1,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+              deletedAt: null,
+            });
+          });
+          current.templatesSeeded = true;
+          current.version += 1;
+          current.updatedAt = now();
+        }
+        return [...quickCommands.values()]
+          .filter((item) => item.userId === userId && !item.deletedAt)
+          .sort(
+            (a, b) =>
+              a.sortOrder - b.sortOrder ||
+              a.createdAt.getTime() - b.createdAt.getTime() ||
+              compareTextAsc(a.id, b.id),
+          )
+          .map((item) => ({ ...item }));
+      },
+      async createQuickCommand(userId, input, limit) {
+        ensureUser(userId);
+        let current = settings.get(userId);
+        if (!current) {
+          const timestamp = now();
+          current = {
+            userId,
+            templatesSeeded: false,
+            memoryEnabled: true,
+            version: 1,
+            updatedAt: timestamp,
+          };
+          settings.set(userId, current);
+        }
+        const active = [...quickCommands.values()].filter(
+          (item) => item.userId === userId && !item.deletedAt,
+        );
+        if (active.length >= limit) return { status: 'limit', limit };
+        const maxOrder = [...quickCommands.values()]
+          .filter((item) => item.userId === userId)
+          .reduce((max, item) => Math.max(max, item.sortOrder), 0);
+        const id = randomUUID();
+        const timestamp = now();
+        const record: QuickCommandRecord = {
+          id,
+          userId,
+          title: input.title,
+          content: input.content,
+          scope: input.scope,
+          source: 'user',
+          sortOrder: maxOrder + 1,
+          version: 1,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          deletedAt: null,
+        };
+        quickCommands.set(id, record);
+        return { status: 'ok', item: { ...record } };
+      },
+      async updateQuickCommand(userId, id, input) {
+        const found = quickCommands.get(id);
+        if (!found || found.userId !== userId || found.deletedAt) return { status: 'not_found' };
+        if (input.baseVersion !== undefined && input.baseVersion !== found.version) {
+          return { status: 'conflict', current: { ...found } };
+        }
+        if (input.title !== undefined) found.title = input.title;
+        if (input.content !== undefined) found.content = input.content;
+        if (input.scope !== undefined) found.scope = input.scope;
+        found.version += 1;
+        found.updatedAt = now();
+        return { status: 'ok', item: { ...found } };
+      },
+      async deleteQuickCommand(userId, id) {
+        const found = quickCommands.get(id);
+        if (!found || found.userId !== userId || found.deletedAt) return { status: 'not_found' };
+        found.deletedAt = now();
+        found.version += 1;
+        found.updatedAt = now();
+        return { status: 'ok' };
       },
     },
   };

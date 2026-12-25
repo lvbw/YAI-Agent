@@ -1,6 +1,7 @@
 import {
   ERROR_CODES,
   type AgentId,
+  type MessageMeta,
   type Source,
   type TaskStep,
   type Usage,
@@ -45,6 +46,8 @@ export interface RecordAssistantInput {
   artifactId?: string | null;
   usage?: Usage | null;
   finishReason: FinishReason;
+  /** v1.1 消息元数据快照（人设标签 / 记忆条数 / 自建智能体 / 提示词版本）。 */
+  meta?: MessageMeta;
 }
 
 function buildTitle(userContent: string): string {
@@ -103,6 +106,7 @@ export class ConversationService {
       artifactId: input.artifactId ?? null,
       usage: input.usage ?? null,
       finishReason: input.finishReason,
+      meta: input.meta ?? {},
     });
     await this.sessions.touch(input.sessionId);
     return message;

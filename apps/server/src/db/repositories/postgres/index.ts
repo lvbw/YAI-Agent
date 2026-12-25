@@ -11,6 +11,7 @@ import { createPostgresShareRepository } from './shares';
 import { createPostgresSubscriptionRepository } from './subscriptions';
 import { createPostgresAuthRepository } from './auth';
 import { createPostgresGuestRepository } from './guest';
+import { createPostgresPersonalizationRepository } from './personalization';
 
 export function createPostgresRepositories(pool: Pool): Repositories {
   return {
@@ -25,6 +26,7 @@ export function createPostgresRepositories(pool: Pool): Repositories {
     subscriptions: createPostgresSubscriptionRepository(pool),
     auth: createPostgresAuthRepository(pool),
     guest: createPostgresGuestRepository(pool),
+    personalization: createPostgresPersonalizationRepository(pool),
   };
 }
 
@@ -39,3 +41,4 @@ export { createPostgresShareRepository } from './shares';
 export { createPostgresSubscriptionRepository } from './subscriptions';
 export { createPostgresAuthRepository } from './auth';
 export { createPostgresGuestRepository } from './guest';
+export { createPostgresPersonalizationRepository } from './personalization';

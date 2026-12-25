@@ -4,7 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
-import { encodeMockIapReceipt, PRO_PRODUCT_IDS, type AuthSessionResponse, type ChatStreamEvent } from '@yai/shared';
+import {
+  encodeMockIapReceipt,
+  ERROR_CODES,
+  PROMPT_ASSEMBLY_VERSION,
+  PRO_PRODUCT_IDS,
+  type AuthSessionResponse,
+  type ChatStreamEvent,
+  type PersonaResponse,
+  type QuickCommandListResponse,
+  type QuickCommandResponse,
+} from '@yai/shared';
 import { buildApp } from '../src/app';
 import { createPool } from '../src/db/pool';
 import { runMigrations } from '../src/db/migrate';
@@ -105,6 +115,8 @@ function testEnv(databaseUrl: string, overrides: Partial<Env> = {}): Env {
     YAI_CHUNK_SIZE: 800,
     YAI_CHUNK_OVERLAP: 100,
     YAI_PDF_FONT_PATH: '',
+    FEATURE_MEMORY: false,
+    FEATURE_CUSTOM_AGENTS: false,
     GUEST_SESSION_TTL_SECONDS: 86_400,
     GUEST_MAX_PER_IP_PER_HOUR: 20,
     IAP_MODE: 'mock',
@@ -192,6 +204,8 @@ describePostgres('postgres repositories (integration)', () => {
         '0003_documents_research.sql',
         '0004_iap_account.sql',
         '0005_pagination_indexes.sql',
+        '0006_v1_1_p0_personalization.sql',
+        '0007_v1_1_p1_personalization.sql',
       ]),
     );
   });
@@ -967,5 +981,204 @@ describePostgres('postgres repositories (integration)', () => {
     expect((await repositories.users.findById(userId))?.plan).toBe('free');
     const adjusts = (await repositories.quota.listLedger(userId)).filter((entry) => entry.reason === 'adjust');
     expect(adjusts.map((entry) => entry.meta?.plan).sort()).toEqual(['free', 'pro']);
+  });
+
+  it('v1.1 personalization: 0006/0007 tables + messages.meta + P1 tables have no tool/knowledge columns', async () => {
+    const tables = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = ANY($1::text[])
+       ORDER BY table_name`,
+      [['custom_agents', 'memories', 'quick_commands', 'user_personas', 'user_personalization_settings']],
+    );
+    expect(tables.rows.map((row) => row.table_name)).toEqual([
+      'custom_agents',
+      'memories',
+      'quick_commands',
+      'user_personalization_settings',
+      'user_personas',
+    ]);
+    const metaColumn = await pool.query<{ data_type: string; is_nullable: string; column_default: string }>(
+      `SELECT data_type, is_nullable, column_default FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'messages' AND column_name = 'meta'`,
+    );
+    expect(metaColumn.rows[0]).toMatchObject({ data_type: 'jsonb', is_nullable: 'NO' });
+    expect(metaColumn.rows[0]?.column_default).toContain("'{}'");
+    const customAgentColumns = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'custom_agents'`,
+    );
+    const names = customAgentColumns.rows.map((row) => row.column_name);
+    expect(names).toEqual(expect.arrayContaining(['bound_model_id', 'bound_model_label', 'inherit_persona']));
+    expect(names).not.toContain('tools');
+    expect(names).not.toContain('knowledge');
+    expect(names).not.toContain('web_search');
+  });
+
+  it('v1.1 personalization: persona persistence, 409 conflict and account isolation in Postgres', async () => {
+    const app = await buildApp({ env: testEnv(url), logger: false });
+    const alice = await login(app, '13900000101');
+    const bob = await login(app, '13900000102');
+
+    const initial = await app.inject({
+      method: 'GET',
+      url: '/api/v1/personalization/persona',
+      headers: bearer(alice.token),
+    });
+    expect(initial.statusCode).toBe(200);
+    expect((initial.json() as PersonaResponse).persona).toMatchObject({
+      role: '',
+      style: 'default',
+      instructions: '',
+      version: 1,
+    });
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/personalization/persona',
+      headers: bearer(alice.token),
+      payload: { role: '产品顾问', style: 'concise', instructions: '先给结论', baseVersion: 1 },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect((saved.json() as PersonaResponse).persona).toMatchObject({ version: 2 });
+
+    const conflict = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/personalization/persona',
+      headers: bearer(alice.token),
+      payload: { role: '冲突角色', style: 'warm', instructions: '', baseVersion: 1 },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({
+      error: {
+        code: ERROR_CODES.CONFLICT,
+        details: { current: { role: '产品顾问', style: 'concise', version: 2 } },
+      },
+    });
+
+    const bobPersona = await app.inject({
+      method: 'GET',
+      url: '/api/v1/personalization/persona',
+      headers: bearer(bob.token),
+    });
+    expect((bobPersona.json() as PersonaResponse).persona.role).toBe('');
+
+    const stored = await repositories.personalization.getOrCreatePersona(alice.user.id);
+    expect(stored).toMatchObject({ role: '产品顾问', style: 'concise', instructions: '先给结论', version: 2 });
+    await app.close();
+  });
+
+  it('v1.1 personalization: quick commands seed once, delete no-reseed, concurrent create respects limit 20', async () => {
+    const app = await buildApp({ env: testEnv(url), logger: false });
+    const session = await login(app, '13900000103');
+    const seeded = await app.inject({
+      method: 'GET',
+      url: '/api/v1/personalization/quick-commands',
+      headers: bearer(session.token),
+    });
+    expect(seeded.statusCode).toBe(200);
+    const seededBody = seeded.json() as QuickCommandListResponse;
+    expect(seededBody.items).toHaveLength(4);
+    const preset = seededBody.items[0]!;
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: `/api/v1/personalization/quick-commands/${preset.id}`,
+          headers: bearer(session.token),
+        })
+      ).statusCode,
+    ).toBe(204);
+    const afterDelete = await app.inject({
+      method: 'GET',
+      url: '/api/v1/personalization/quick-commands',
+      headers: bearer(session.token),
+    });
+    expect((afterDelete.json() as QuickCommandListResponse).items).toHaveLength(3);
+
+    // 并发创建 20 条：当前有效 3 条，最多再成功 17 条，其余 422 LIMIT_EXCEEDED（事务内 SELECT ... FOR UPDATE）
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/personalization/quick-commands',
+          headers: bearer(session.token),
+          payload: { title: `并发模板 ${index}`, content: `内容 ${index}`, scope: 'all' },
+        }),
+      ),
+    );
+    const created = results.filter((response) => response.statusCode === 201);
+    const limited = results.filter((response) => response.statusCode === 422);
+    expect(created).toHaveLength(17);
+    expect(limited).toHaveLength(3);
+    for (const response of limited) {
+      expect((response.json() as { error: { code: string } }).error.code).toBe(ERROR_CODES.LIMIT_EXCEEDED);
+    }
+    const finalList = await app.inject({
+      method: 'GET',
+      url: '/api/v1/personalization/quick-commands',
+      headers: bearer(session.token),
+    });
+    expect((finalList.json() as QuickCommandListResponse).items).toHaveLength(20);
+
+    const target = (created[0]!.json() as QuickCommandResponse).item;
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/personalization/quick-commands/${target.id}`,
+      headers: bearer(session.token),
+      payload: { content: '更新后的内容', baseVersion: 1 },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect((updated.json() as QuickCommandResponse).item.version).toBe(2);
+    const conflict = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/personalization/quick-commands/${target.id}`,
+      headers: bearer(session.token),
+      payload: { content: '旧版本覆盖', baseVersion: 1 },
+    });
+    expect(conflict.statusCode).toBe(409);
+    await app.close();
+  });
+
+  it('v1.1 personalization: persona prompt meta persisted to messages.meta; P1 endpoint 403 when flag off', async () => {
+    const app = await buildApp({ env: testEnv(url), logger: false });
+    const session = await login(app, '13900000104');
+    await app.inject({
+      method: 'PUT',
+      url: '/api/v1/personalization/persona',
+      headers: bearer(session.token),
+      payload: { role: '严谨但直接的产品顾问', style: 'concise', instructions: '先给结论' },
+    });
+    const sessionId = 's-pg-persona-meta';
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers: bearer(session.token),
+      payload: {
+        sessionId,
+        agentId: 'general',
+        modelId: 'builtin-fast',
+        messages: [{ role: 'user', content: '产品定位建议' }],
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    const events = parseSse(response.body);
+    const started = events.find((event) => event.type === 'message.started');
+    expect(started && started.type === 'message.started' ? started.meta : undefined).toEqual({
+      personaLabel: '严谨但直接的产品顾问 · 简洁',
+      promptVersion: PROMPT_ASSEMBLY_VERSION,
+    });
+    const persisted = await pool.query<{ meta: Record<string, unknown> }>(
+      `SELECT meta FROM messages WHERE session_id = $1 AND role = 'assistant' ORDER BY created_at DESC LIMIT 1`,
+      [sessionId],
+    );
+    expect(persisted.rows[0]?.meta).toEqual({
+      personaLabel: '严谨但直接的产品顾问 · 简洁',
+      promptVersion: PROMPT_ASSEMBLY_VERSION,
+    });
+
+    const p1 = await app.inject({ method: 'GET', url: '/api/v1/memories', headers: bearer(session.token) });
+    expect(p1.statusCode).toBe(403);
+    expect((p1.json() as { error: { code: string } }).error.code).toBe(ERROR_CODES.FEATURE_DISABLED);
+    await app.close();
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import type { Source, TaskStep, Usage } from '@yai/shared';
+import type { MessageMeta, Source, TaskStep, Usage } from '@yai/shared';
 import type {
   FinishReason,
   MessageRecord,
@@ -23,6 +23,7 @@ interface MessageRow {
   artifact_id: string | null;
   usage: unknown;
   finish_reason: FinishReason | null;
+  meta: unknown;
   created_at: Date | string;
 }
 
@@ -42,6 +43,10 @@ function mapMessage(row: MessageRow): MessageRecord {
         ? (row.usage as Usage)
         : null,
     finishReason: row.finish_reason,
+    meta:
+      row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta)
+        ? (row.meta as MessageMeta)
+        : {},
     createdAt: toDate(row.created_at),
   };
 }
@@ -54,9 +59,9 @@ export function createPostgresMessageRepository(pool: Pool): MessageRepository {
         pool,
         `INSERT INTO messages (
            id, session_id, role, content, model_source, model_label,
-           steps, sources, artifact_id, usage, finish_reason
+           steps, sources, artifact_id, usage, finish_reason, meta
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10::jsonb, $11)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10::jsonb, $11, $12::jsonb)
          RETURNING *`,
         [
           id,
@@ -70,6 +75,7 @@ export function createPostgresMessageRepository(pool: Pool): MessageRepository {
           input.artifactId ?? null,
           toJson(input.usage ?? null),
           input.finishReason ?? null,
+          toJson(input.meta ?? {}),
         ],
       );
       const row = result.rows[0];

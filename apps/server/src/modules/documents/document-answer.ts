@@ -9,7 +9,7 @@ import {
   sanitizeUntrustedText,
 } from '../research/source-guard';
 
-const DOCUMENT_SYSTEM_PROMPT = [
+export const DOCUMENT_SYSTEM_PROMPT = [
   '你是 YAI 文档助手。只能依据提供的文件原文片段回答用户问题。',
   '要求：',
   '1. 每个结论后用 [n] 标注来源编号，编号必须来自给定片段；引用页码 / 段落必须与片段一致。',

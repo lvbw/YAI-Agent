@@ -115,6 +115,19 @@ const EnvSchema = z.object({
   YAI_CHUNK_OVERLAP: z.coerce.number().int().min(0).max(1000).default(100),
   /** PDF 导出中文字体路径（留空自动探测常见 Noto / 文泉驿字体） */
   YAI_PDF_FONT_PATH: z.string().default(''),
+
+  /**
+   * v1.1 个性化 P1 feature flags（默认关闭；demo/test 环境可显式开启，生产保持关闭）。
+   * 关闭时 P1 接口返回 403 FEATURE_DISABLED，P0 与 v1.0 主线零影响。
+   */
+  FEATURE_MEMORY: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true' || value === '1'),
+  FEATURE_CUSTOM_AGENTS: z
+    .string()
+    .default('false')
+    .transform((value) => value === 'true' || value === '1'),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -188,6 +201,14 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 export function getIapProductIds(env: Pick<Env, 'IAP_PRODUCT_IDS'>): string[] {
   const parsed = env.IAP_PRODUCT_IDS.split(',').map((item) => item.trim()).filter(Boolean);
   return parsed.length > 0 ? [...new Set(parsed)] : ['yai.pro.monthly', 'yai.pro.yearly'];
+}
+
+/** 读取个性化 P1 feature flags（GET /api/v1/config 与 P1 路由共用）。 */
+export function getFeatureFlags(env: Pick<Env, 'FEATURE_MEMORY' | 'FEATURE_CUSTOM_AGENTS'>): {
+  memory: boolean;
+  customAgents: boolean;
+} {
+  return { memory: env.FEATURE_MEMORY, customAgents: env.FEATURE_CUSTOM_AGENTS };
 }
 
 export function validateServiceBaseUrl(raw: string, nodeEnv: Env['NODE_ENV'], name = 'YAI_CLOUD_BASE_URL'): void {

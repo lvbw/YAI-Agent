@@ -40,7 +40,7 @@ export interface CollectSourcesResult {
   strippedInjection: boolean;
 }
 
-const RESEARCH_SYSTEM_PROMPT = [
+export const RESEARCH_SYSTEM_PROMPT = [
   '你是 YAI 研究助手。只能依据 <untrusted_sources> 中提供的网页证据撰写 Markdown 研究报告。',
   '要求：',
   '1. 每个关键结论后用 [n] 标注来源编号，编号必须来自给定来源；禁止编造来源、链接或数据。',
