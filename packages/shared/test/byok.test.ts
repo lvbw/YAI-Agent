@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ByokError,
+  consumeSseStream,
   streamByokChat,
   testByokConnection,
   validateModelConfig,
@@ -282,5 +283,29 @@ describe('streamByokChat', () => {
 
     await expect(promise).rejects.toMatchObject({ code: 'ABORTED' });
     expect(deltas).toEqual(['部分']);
+  });
+});
+
+describe('consumeSseStream', () => {
+  it('reports activity for each network chunk including comment heartbeats', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(': ping\n\n'));
+        controller.enqueue(encoder.encode('data: first\n\ndata: second\n\n'));
+        controller.close();
+      },
+    });
+    const data: string[] = [];
+    let activity = 0;
+    await consumeSseStream(
+      stream,
+      (chunk) => data.push(chunk),
+      () => {
+        activity += 1;
+      },
+    );
+    expect(activity).toBe(2);
+    expect(data).toEqual(['first', 'second']);
   });
 });

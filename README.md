@@ -7,7 +7,7 @@
 - **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
 - **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
 
-> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 第 1 步（Postgres 数据层）与第 2 步认证部分已落地**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；移动端页面、真实检索 / 文档管线、游客额度与 IAP 待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)。
+> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；移动端页面、真实检索 / 文档管线、游客额度与 IAP 待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)。
 
 ## 快速开始
 
@@ -50,7 +50,7 @@ pnpm build          # 服务端 tsup + Web next build
 TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test
 ```
 
-环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS；`AUTH_CODE_SECRET` 用于验证码 HMAC 摘要（生产环境必填）。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`，缺失会在启动时直接报错。开发 / 测试环境 `/api/v1/auth/code` 响应包含 `devCode` 便于联调，生产环境不返回验证码。
+环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS；`AUTH_CODE_SECRET` 用于验证码 HMAC 摘要（生产环境必填）。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`（缺失 / 空白会在启动时直接报错；`YAI_CLOUD_BASE_URL` 非本地必须 `https://`，生产环境一律 `https://`，非生产本地 mock upstream 可用 `http://127.0.0.1` / `http://localhost`）。上游超时与重试由 `YAI_UPSTREAM_TIMEOUT_MS`（默认 15000）、`YAI_UPSTREAM_STREAM_IDLE_TIMEOUT_MS`（默认 60000）、`YAI_UPSTREAM_MAX_RETRIES`（默认 2）、`YAI_UPSTREAM_RETRY_BASE_DELAY_MS`（默认 300）、`YAI_UPSTREAM_RETRY_MAX_DELAY_MS`（默认 5000）控制；仅在首个 delta 输出前对网络错误 / 首包超时 / 408 / 429 / 5xx 重试并遵守 `Retry-After`，失败统一映射为 SSE `UPSTREAM_ERROR`（502，0 扣费），不记录上游响应体。开发 / 测试环境 `/api/v1/auth/code` 响应包含 `devCode` 便于联调，生产环境不返回验证码。
 
 容器镜像（构建上下文均为仓库根目录）：
 
@@ -74,6 +74,7 @@ apps/
     migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql）
     src/db/       连接池、迁移执行器、仓储接口与 Postgres 实现
     src/modules/auth/  验证码登录、会话令牌、刷新 / 登出与防刷限流
+    src/modules/models/ 内置模型网关（mock 与真实上游 OpenAI 兼容 SSE、超时 / 重试 / 错误映射）
   web/       Next.js：只读分享页 /s/[token]
 packages/
   shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度、智能体与认证契约
