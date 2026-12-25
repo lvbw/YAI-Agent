@@ -7,7 +7,7 @@
 - **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
 - **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
 
-> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端页面、游客额度与 IAP 待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md) 与 [ADR-0002](docs/ADR-0002-research-document-pipeline.md)。
+> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线、移动端完整页面与交互**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端已补齐启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的 6 页面 + 浮层，覆盖验证码登录、会话切换、Key 保存与删除、额度浮层、文档上传与引用定位、研究产物导出、数据导出与删除（详见 [移动端实现说明](docs/MOBILE-APP.md)；未在真机 / 模拟器运行，原生 Keychain、文件选择与分享待设备验收）；IAP 与游客额度限制仍待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md) 与 [ADR-0002](docs/ADR-0002-research-document-pipeline.md)。
 
 ## 快速开始
 
@@ -36,15 +36,19 @@ pnpm dev
 pnpm dev:web
 # → http://localhost:3000
 
-# 6) 移动端（Expo）
+# 6) 移动端（Expo；默认连接 http://localhost:8787，可用 EXPO_PUBLIC_API_BASE_URL 覆盖）
 pnpm dev:mobile
+# 真机 / 模拟器联调提示：服务端需设置 PUBLIC_API_BASE_URL 为设备可达地址；移动端会自动把预签名上传地址中的
+# localhost / 127.0.0.1 改写为当前 API host。
 ```
 
 验证与构建：
 
 ```bash
-pnpm check          # 全仓 TypeScript 类型检查 + 单元测试
+pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（含移动端 36 个单测）
 pnpm build          # 服务端 tsup + Web next build
+pnpm --filter @yai/mobile test        # 移动端核心逻辑 + API 客户端单测（vitest）
+cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export  # 可选：仅验证 Metro 打包
 
 # Postgres 集成测试（独立测试库，会清空表数据；未设置 TEST_DATABASE_URL 时自动跳过）
 TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test
@@ -71,7 +75,7 @@ CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 执行 `pnpm install
 
 ```
 apps/
-  mobile/    Expo（iOS / Android）：安全存储、BYOK 设备端直连、连接测试
+  mobile/    Expo（iOS / Android）：启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的；安全存储、BYOK 直连、会话与导出
   server/    Fastify：内置模型 SSE 对话、额度、智能体运行时、只读分享、Postgres 仓储
     migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql、0003_documents_research.sql）
     src/db/       连接池、迁移执行器、仓储接口与 Postgres 实现
@@ -87,6 +91,7 @@ packages/
 docs/
   ADR-0001-architecture.md               技术栈、双平面模型接入、安全与成本边界
   ADR-0002-research-document-pipeline.md 真实研究检索与文档管线决策（provider / 分块 / 引用 / 导出）
+  MOBILE-APP.md                          移动端 6 页面 + 登录 + 浮层、存储边界、验证情况与遗留
   IMPLEMENTATION-BOUNDARIES.md           模块接口、契约、红线、17 条 AC 映射与待办
 ```
 
@@ -120,6 +125,7 @@ docs/
 
 - [ADR-0001：技术栈与架构](docs/ADR-0001-architecture.md)
 - [ADR-0002：真实研究检索与文档管线](docs/ADR-0002-research-document-pipeline.md)
+- [移动端实现说明（Phase 2 第 4 项）](docs/MOBILE-APP.md)
 - [实现边界说明（全栈开发工程师）](docs/IMPLEMENTATION-BOUNDARIES.md)
 - 需求材料：`YAI-Agent-MVP-PRD-v1.0`、`YAI-Agent-MVP-Prototype`（团队共享目录 `mvp-v1/`）
 

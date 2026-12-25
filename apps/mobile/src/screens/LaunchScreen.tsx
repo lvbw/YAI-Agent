@@ -1,0 +1,166 @@
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { getProviderPreset } from '@yai/shared';
+import type { AppController } from '../hooks/useAppController';
+import { builtinContextText, dataDestinationText, hostFromBaseUrl, resolveModel } from '../core/models';
+import { quotaPercent, quotaPlanName } from '../core/quota';
+import { colors, radius, spacing } from '../theme';
+import { Badge, Button, Screen } from '../components/ui';
+
+export function LaunchScreen({ controller }: { controller: AppController }) {
+  const { state, auth } = controller;
+  const resolved = resolveModel(state, state.currentModel);
+  const meta = resolved.meta;
+  const percent = quotaPercent(state.quota);
+
+  let metaLine = '';
+  let noteLine = '';
+  if (resolved.source === 'builtin') {
+    metaLine = `${auth ? `免费额度剩余 ${percent}%` : '登录后查看免费额度'} · ${builtinContextText(resolved.builtinId ?? 'builtin-fast')}`;
+    noteLine = '内置模型 · 零配置 · 数据发往 YAI 云';
+  } else if (meta) {
+    const preset = getProviderPreset(meta.providerId);
+    if (resolved.source === 'local') {
+      metaLine = `本地 · ${meta.model || preset.label}`;
+      noteLine = `数据去向：本机 / 局域网（${hostFromBaseUrl(meta.baseUrl)}）· 不扣平台额度`;
+    } else {
+      metaLine = `${preset.label} · ${meta.model}`;
+      noteLine = `自有模型 · 直连 ${hostFromBaseUrl(meta.baseUrl)} · 不扣平台额度`;
+    }
+  }
+
+  const accountLabel = auth
+    ? `${auth.user.phone ?? auth.user.email ?? '已登录账号'} · ${quotaPlanName(auth.user.plan)}`
+    : '登录 / 注册（验证码登录，保存历史与同步）';
+
+  return (
+    <Screen dark contentStyle={styles.content}>
+      <View style={styles.topRow}>
+        <View style={styles.wordmark}>
+          <View style={styles.mark}>
+            <Text style={styles.markText}>Y</Text>
+          </View>
+          <Text style={styles.wordmarkText}>YAI-Agent</Text>
+        </View>
+        <Badge label="MVP · 01" tone="primary" />
+      </View>
+
+      <View style={styles.hero}>
+        <Text style={styles.eyebrow}>YOUR PERSONAL AGENT</Text>
+        <Text style={styles.title}>把一件事，{'\n'}交给它完成。</Text>
+        <Text style={styles.subtitle}>内置模型开箱即用，也可以带上你自己的模型。密钥只留在本机。</Text>
+      </View>
+
+      <View style={styles.modelCard}>
+        <View style={styles.modelCardHead}>
+          <Text style={styles.modelCardLabel}>当前模型</Text>
+          <Pressable onPress={() => controller.openSheet({ type: 'model', returnTo: 'launch' })}>
+            <Text style={styles.link}>更换 ›</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          style={styles.modelButton}
+          onPress={() => controller.openSheet({ type: 'model', returnTo: 'launch' })}
+          accessibilityRole="button"
+        >
+          <View style={[styles.orb, resolved.source === 'builtin' ? styles.orbAmber : resolved.source === 'local' ? styles.orbGreen : styles.orbBlue]} />
+          <View style={styles.flex}>
+            <Text style={styles.modelName}>{resolved.name}</Text>
+            <Text style={styles.modelMeta}>{metaLine}</Text>
+          </View>
+          <Text style={styles.chevron}>⌄</Text>
+        </Pressable>
+        <View style={styles.modelFoot}>
+          <View style={styles.dot} />
+          <Text style={styles.modelFootText}>{noteLine}</Text>
+        </View>
+        <Text style={styles.destination}>{dataDestinationText(state, state.currentModel)}</Text>
+      </View>
+
+      <View style={styles.actions}>
+        <Button title="开始对话 →" variant="light" onPress={() => controller.navigate('chat')} />
+        <Button title="使用自有模型 / 配置" variant="lightGhost" onPress={() => controller.openConfig()} />
+      </View>
+
+      <Pressable
+        style={styles.accountRow}
+        onPress={() => (auth ? controller.navigate('me') : controller.openLogin())}
+      >
+        <Text style={styles.accountText}>{accountLabel}</Text>
+        <Text style={styles.accountArrow}>›</Text>
+      </Pressable>
+
+      <View style={styles.trust}>
+        <Text style={styles.trustItem}>密钥只在本机</Text>
+        <Text style={styles.trustDot}>·</Text>
+        <Text style={styles.trustItem}>BYOK 永久免费</Text>
+        <Text style={styles.trustDot}>·</Text>
+        <Text style={styles.trustItem}>默认不用于训练</Text>
+      </View>
+
+      <Text style={styles.footer}>
+        内置模型请求发往 YAI 云并扣平台额度；自有 / 本地模型由设备直连服务商或本机，不扣平台额度。
+        {'\n'}当前服务端已启用验证码登录：首次发送、保存历史或切换自有模型前需登录。
+      </Text>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { justifyContent: 'space-between', gap: spacing.lg, paddingBottom: 28 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  wordmark: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  mark: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    backgroundColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  markText: { color: colors.primaryDark, fontWeight: '800', fontSize: 15 },
+  wordmarkText: { color: colors.white, fontWeight: '700', fontSize: 16 },
+  hero: { gap: 10, marginTop: spacing.lg },
+  eyebrow: { fontSize: 11, letterSpacing: 1.6, color: '#8fc4b6', fontWeight: '700' },
+  title: { fontSize: 34, fontWeight: '700', color: colors.white, lineHeight: 42 },
+  subtitle: { fontSize: 14, color: '#c5ddd5', lineHeight: 21 },
+  modelCard: {
+    backgroundColor: colors.darkSurface,
+    borderRadius: 20,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.darkBorder,
+    gap: 10,
+  },
+  modelCardHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  modelCardLabel: { fontSize: 12, color: '#a9cbc0' },
+  link: { fontSize: 12, color: colors.white, fontWeight: '600' },
+  modelButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  orb: { width: 34, height: 34, borderRadius: 12 },
+  orbAmber: { backgroundColor: '#f0b45b' },
+  orbGreen: { backgroundColor: '#5fc08b' },
+  orbBlue: { backgroundColor: '#6da8d6' },
+  modelName: { fontSize: 18, fontWeight: '700', color: colors.white },
+  modelMeta: { fontSize: 12, color: '#b7d4cb', marginTop: 2 },
+  chevron: { fontSize: 18, color: '#b7d4cb' },
+  modelFoot: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#7dd3b0' },
+  modelFootText: { fontSize: 12, color: '#b7d4cb' },
+  destination: { fontSize: 11, color: '#8fb7aa', lineHeight: 16 },
+  actions: { gap: spacing.sm },
+  accountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: colors.darkBorder,
+    paddingVertical: spacing.md,
+  },
+  accountText: { fontSize: 13, color: '#d8ebe4', flex: 1 },
+  accountArrow: { fontSize: 18, color: '#8fb7aa' },
+  trust: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, flexWrap: 'wrap' },
+  trustItem: { fontSize: 12, color: '#a9cbc0' },
+  trustDot: { fontSize: 12, color: '#5e8a7e' },
+  footer: { fontSize: 11, color: '#8fb7aa', lineHeight: 17, textAlign: 'center' },
+});
