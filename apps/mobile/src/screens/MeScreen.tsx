@@ -129,7 +129,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
         <Pressable style={styles.listRow} onPress={() => controller.openAccountPage('ledger')}>
           <View style={styles.flex}>
             <Text style={styles.rowTitle}>额度流水</Text>
-            <Text style={styles.rowSub}>发送前预估、完成实扣、停止 / 失败与套餐调整记录</Text>
+            <Text style={styles.rowSub}>发送前预估、完成实扣、停止 / 失败与套餐调整记录（支持分页加载）</Text>
           </View>
           <Text style={styles.rowValue}>查看 ›</Text>
         </Pressable>
@@ -137,7 +137,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
         <Pressable style={styles.listRow} onPress={() => controller.openAccountPage('shares')}>
           <View style={styles.flex}>
             <Text style={styles.rowTitle}>我的分享</Text>
-            <Text style={styles.rowSub}>管理只读分享链接，复制、打开或撤销（撤销后立即失效）</Text>
+            <Text style={styles.rowSub}>管理整段对话 / 单条消息的只读分享链接，复制、打开或撤销（撤销后立即失效）</Text>
           </View>
           <Text style={styles.rowValue}>查看 ›</Text>
         </Pressable>

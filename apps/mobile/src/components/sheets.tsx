@@ -23,6 +23,7 @@ import type { AppController } from '../hooks/useAppController';
 import { formatRelativeTime } from '../core/format';
 import { entitlementExpiryText } from '../core/iap';
 import { historySyncStatusText } from '../core/sync';
+import { getCurrentSession } from '../core/state';
 import { formatEstimate, quotaPlanName } from '../core/quota';
 import { colors, radius, spacing } from '../theme';
 import { Badge, Button, Card, EmptyHint, Sheet } from './ui';
@@ -370,8 +371,62 @@ export function SessionSheet({ controller }: { controller: AppController }) {
       />
       <View style={styles.noteBox}>
         <Text style={styles.noteText}>
-          每个智能体维护独立会话；模型为全局选择，切换模型不会丢失本会话上下文。登录后对话会同步到云端，打开本浮层或在「我的 → 跨设备历史」可拉取并合并其他设备的会话（本地自有模型对话与未同步内容保留）。分享链接仅含对话白名单内容，可在「我的 → 我的分享」复制或撤销。
+          每个智能体维护独立会话；模型为全局选择，切换模型不会丢失本会话上下文。登录后对话会同步到云端，打开本浮层或在「我的 → 跨设备历史」可按页拉取并合并其他设备的会话与消息（本地自有模型对话与未同步内容保留）。分享支持整段对话或单条消息，并可选择隐藏附件与文档引用；可在「我的 → 我的分享」复制或撤销。
         </Text>
+      </View>
+    </Sheet>
+  );
+}
+
+export function ShareSheet({ controller }: { controller: AppController }) {
+  const sheet = controller.sheet;
+  const visible = sheet?.type === 'share';
+  const target = sheet?.type === 'share' ? sheet.target : null;
+  const session = getCurrentSession(controller.state);
+  const targetMessage =
+    target?.kind === 'message'
+      ? session.messages.find((message) => message.id === target.messageId)
+      : undefined;
+  const summary =
+    target?.kind === 'message'
+      ? `只分享这一条${targetMessage?.role === 'assistant' ? '回答' : '消息'}：${
+          (targetMessage?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || '（无文本）'
+        }`
+      : '分享当前会话的对话文本、模型名称、来源与最近产物（最多 200 条消息，单条 ≤20,000 字）。';
+
+  return (
+    <Sheet visible={visible} title="生成只读分享链接" onClose={controller.closeSheet}>
+      <View style={styles.noteBox}>
+        <Text style={styles.noteText}>{summary}</Text>
+      </View>
+      <Pressable
+        style={[styles.shareToggle, controller.shareHideAttachments && styles.shareToggleActive]}
+        onPress={() => controller.setShareHideAttachments(!controller.shareHideAttachments)}
+        accessibilityRole="switch"
+        accessibilityState={{ checked: controller.shareHideAttachments }}
+      >
+        <View style={styles.flex}>
+          <Text style={styles.optionTitle}>隐藏附件与文档引用</Text>
+          <Text style={styles.optionSub}>
+            开启后不包含上传文件名、文档页码 / 段落与原文摘录；仅保留对话正文、模型名称、公网来源与产物。
+          </Text>
+        </View>
+        <Text style={styles.check}>{controller.shareHideAttachments ? '✓ 已开启' : '关闭'}</Text>
+      </Pressable>
+      <View style={styles.noteBox}>
+        <Text style={styles.noteText}>
+          只读链接公开可访问、不可编辑，可在「我的 → 我的分享」复制、打开或撤销；永不包含 apiKey、请求头或本机配置。
+        </Text>
+      </View>
+      <View style={styles.actionRow}>
+        <Button
+          title={controller.sharing ? '正在生成分享链接…' : '生成链接并复制'}
+          loading={controller.sharing}
+          disabled={controller.sharing}
+          onPress={controller.confirmShare}
+          style={styles.flex}
+        />
+        <Button title="取消" variant="secondary" onPress={controller.closeSheet} style={styles.flex} />
       </View>
     </Sheet>
   );
@@ -599,6 +654,18 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   noteText: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  shareToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  shareToggleActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
   actionRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
   price: { fontSize: 26, fontWeight: '700', color: colors.ink },
   priceSub: { fontSize: 13, fontWeight: '400', color: colors.muted },

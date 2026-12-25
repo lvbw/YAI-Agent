@@ -734,6 +734,52 @@ describe('ServerClient cross-device sessions / ledger / shares', () => {
     expect(requests).toHaveLength(5);
   });
 
+  it('passes cursor pagination params for sessions, messages and quota ledger and returns nextCursor', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const ledgerEntry = {
+      id: 'l1',
+      delta: 2,
+      reason: 'charge' as const,
+      refId: 'm1',
+      meta: { modelId: 'builtin-fast' },
+      periodStart: '2026-12-01T00:00:00.000Z',
+      createdAt: '2026-12-25T10:00:00.000Z',
+    };
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      const method = init?.method ?? 'GET';
+      if (url === `${base}/api/v1/sessions?limit=100&cursor=cur-s1` && method === 'GET') {
+        return jsonResponse(200, { sessions: [summary], nextCursor: 'cur-s2' });
+      }
+      if (url === `${base}/api/v1/sessions/srv-1/messages?limit=200&cursor=cur-m1` && method === 'GET') {
+        return jsonResponse(200, { session: summary, messages: [message], nextCursor: 'cur-m2' });
+      }
+      if (url === `${base}/api/v1/quota/ledger?limit=20&cursor=cur-l1` && method === 'GET') {
+        return jsonResponse(200, { entries: [ledgerEntry], nextCursor: 'cur-l2' });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'missing' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const listed = await client.listSessions({ limit: 100, cursor: 'cur-s1' });
+    expect(listed.nextCursor).toBe('cur-s2');
+    const detail = await client.getSessionMessages('srv-1', { limit: 200, cursor: 'cur-m1' });
+    expect(detail.nextCursor).toBe('cur-m2');
+    const ledger = await client.getQuotaLedger({ limit: 20, cursor: 'cur-l1' });
+    expect(ledger.nextCursor).toBe('cur-l2');
+    expect(requests.map((item) => item.url.replace(base, ''))).toEqual([
+      '/api/v1/sessions?limit=100&cursor=cur-s1',
+      '/api/v1/sessions/srv-1/messages?limit=200&cursor=cur-m1',
+      '/api/v1/quota/ledger?limit=20&cursor=cur-l1',
+    ]);
+
+    // 游标严格校验：空游标 / 额外字段在客户端即被拦截且不发请求
+    await expect(client.listSessions({ cursor: '' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(
+      client.getQuotaLedger({ limit: 20, apiKey: 'sk-should-not-send' } as never),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(3);
+  });
+
   it('lists, creates and revokes shares with strict whitelist payloads and maps auth/ownership errors', async () => {
     const auth = new MemoryAuthStore(makeSession());
     const shares = {

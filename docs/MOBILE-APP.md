@@ -1,7 +1,7 @@
 # 移动端实现说明（Phase 2 第 4 项 + 第 5 项账号 / IAP 接入）
 
 > 配套文档：[ADR-0001 架构决策](./ADR-0001-architecture.md)、[实现边界说明](./IMPLEMENTATION-BOUNDARIES.md)、[ADR-0002 研究与文档管线](./ADR-0002-research-document-pipeline.md)。  
-> 范围：`apps/mobile` 完整 6 页面 + 登录页 + 账号子页（额度流水 / 我的分享）+ 浮层交互，适配验证码登录、游客 1 次内置通用对话与 IAP（mock 模拟购买 / 恢复购买 / Pro 有效期）；第 4 项阶段不改动 `packages/shared` 与服务端，第 5 项起同步扩展共享账号契约与服务端订阅 / 会话 / 流水接口（见边界文档 2.3）。本轮补齐移动端账号页：跨设备会话 / 消息拉取与合并、额度流水、分享创建与列表管理，严格沿用既有 `@yai/shared` 契约，不改动 `packages/shared` 与服务端。
+> 范围：`apps/mobile` 完整 6 页面 + 登录页 + 账号子页（额度流水 / 我的分享）+ 浮层交互，适配验证码登录、游客 1 次内置通用对话与 IAP（mock 模拟购买 / 恢复购买 / Pro 有效期）；第 4 项阶段不改动 `packages/shared` 与服务端，第 5 项起同步扩展共享账号契约与服务端订阅 / 会话 / 流水接口（见边界文档 2.3）。本轮补齐移动端细节：跨设备会话 / 消息游标分页与更早消息按需加载、额度流水分页、单条消息分享与隐藏附件开关；同步对 `@yai/shared` 契约、服务端接口与迁移做最小扩展（见边界文档 2.2 / 2.3）。
 
 ## 1. 页面、浮层与入口
 
@@ -9,14 +9,14 @@
 |------------|------|----------|
 | 启动 | `src/screens/LaunchScreen.tsx` | 当前模型卡（来源 / 额度 / 数据去向）、更换模型浮层、开始对话、配置自有模型、登录 / 我的入口 |
 | 登录 / 注册（支撑页） | `src/screens/LoginScreen.tsx` | 手机号 / 邮箱切换、获取验证码（倒计时 / 本地 `devCode` 提示）、6 位验证码校验、登录后执行被拦截的操作 |
-| 对话 | `src/screens/ChatScreen.tsx` | 智能体胶囊、模型胶囊、会话入口、上下文条、消息流（步骤 / 来源 / 产物 / 用量 / 标注）、停止 / 重试 / 重新生成 / 复制 / 导出、联网开关、文件上传与状态、错误动作 |
+| 对话 | `src/screens/ChatScreen.tsx` | 智能体胶囊、模型胶囊、会话入口、上下文条、消息流（步骤 / 来源 / 产物 / 用量 / 标注）、顶部「加载更早的云端消息」（存在分页游标时）、停止 / 重试 / 重新生成 / 复制 / 导出 / 单条消息分享、联网开关、文件上传与状态、错误动作 |
 | 智能体 | `src/screens/AgentsScreen.tsx` | 通用 / 研究 / 文档切换（独立会话、模型全局）、P1 写作禁用态、切换规则说明 |
 | 模型 | `src/screens/ModelsScreen.tsx` | 额度卡（计划 / 百分比 / 进度 / 偏低 / 耗尽）、内置两档、自有模型列表、删除（二次确认）、添加入口、BYOK 说明 |
 | 配置自有模型 | `src/screens/ConfigScreen.tsx` | 5 个服务商入口与自动预填、4 字段校验、Key 默认隐藏 / 显示切换、测试连接状态机、仅成功可保存、编辑已保存模型时不回显明文 Key |
 | 我的 | `src/screens/MeScreen.tsx` | 资料卡（登录 / 退出）、计划与额度、跨设备历史同步状态与手动同步、额度流水入口、我的分享入口、当前数据去向、导出我的数据、删除全部本地数据（二次确认）、隐私说明、启动页入口 |
-| 额度流水 | `src/screens/LedgerScreen.tsx` | 加载 / 空态 / 错误重试 / 刷新；当前额度卡；按时间倒序展示预估、实扣、停止、失败、套餐调整、退回流水（原因标签、delta、meta 摘要、时间与周期） |
+| 额度流水 | `src/screens/LedgerScreen.tsx` | 加载 / 空态 / 错误重试 / 刷新；当前额度卡；按时间倒序展示预估、实扣、停止、失败、套餐调整、退回流水（原因标签、delta、meta 摘要、时间与周期）；「加载更多流水」按游标分页追加（失败保留旧数据可重试） |
 | 我的分享 | `src/screens/SharesScreen.tsx` | 加载 / 空态 / 错误重试 / 刷新；分享列表（标题、状态 active / revoked / expired、链接、创建 / 撤销 / 过期时间）；有效链接复制 / 打开；撤销二次确认后刷新；空态可跳转会话分享 |
-| 模型选择 / 智能体切换 / 升级 / 额度不足 / 会话浮层 | `src/components/sheets.tsx` | 底部浮层：模型选择、智能体切换、Pro 介绍与 IAP（模拟购买月付 / 年付、恢复购买、Pro 有效期；mock 模式不产生真实扣费）、额度不足（使用自有模型 / 升级 Pro）、会话列表（云端历史同步状态 / 加载 / 空 / 错误重试、新建 / 切换 / 清空 / 导出、分享当前对话为只读链接） |
+| 模型选择 / 智能体切换 / 升级 / 额度不足 / 会话 / 分享浮层 | `src/components/sheets.tsx` | 底部浮层：模型选择、智能体切换、Pro 介绍与 IAP（模拟购买月付 / 年付、恢复购买、Pro 有效期；mock 模式不产生真实扣费）、额度不足（使用自有模型 / 升级 Pro）、会话列表（云端历史同步状态 / 加载 / 空 / 错误重试、新建 / 切换 / 清空 / 导出、分享当前对话为只读链接）、分享浮层（整段对话 / 单条消息、隐藏附件与文档引用开关、生成后复制链接） |
 | 引用定位 / 产物预览 / 确认对话框 | `src/components/sheets.tsx`、`src/components/ui.tsx` | 文档引用按 `attachmentId + chunkId` 拉取真实原文分块；研究 / 文档产物预览与 MD / PDF 导出；二次确认对话框 |
 
 底部导航固定为：**对话 / 智能体 / 模型 / 我的**；启动页通过启动进入，也可从「我的 → 启动页」回到启动页。
@@ -30,13 +30,16 @@
   - **IAP 与 Pro 权益**：`services/iapService.ts` 提供可插拔 `IapClient`，默认 `EXPO_PUBLIC_IAP_MODE=mock` 生成 `mock_iap:` 模拟收据 / `purchaseToken`（Apple / Google 由平台选择，模拟购买记录存 Keychain / Keystore `yai.iap.mock.purchases.v1`），调用 `POST /api/v1/subscriptions/verify` / `/restore` 后以服务端返回的 `entitlement + quota` 更新本机额度与登录用户 `plan`；升级浮层显示模拟购买（月付 / 年付）、恢复购买与 Pro 有效期，「我的」页提供恢复购买入口与 Pro 状态。`EXPO_PUBLIC_IAP_MODE=live` 预留真实商店 SDK 入口，未打包 SDK 时显式报错，不伪造购买。
 - **跨设备历史拉取与合并（账号历史）**：
   - 触发时机：已保存登录态启动、验证码登录成功、打开「会话」浮层时自动拉取；「我的 → 跨设备历史」可手动同步；「会话」浮层与「我的」均展示同步中 / 成功摘要 / 云端无会话空态 / 失败原因与重试。
-  - 拉取流程：`GET /api/v1/sessions?limit=100` 后逐会话 `GET /api/v1/sessions/:id/messages?limit=200`；单个会话 404（已被删除）跳过，其他错误整体失败且不改动本机状态；同一时刻仅一个同步请求（in-flight 去重）。
+  - 拉取流程：`GET /api/v1/sessions?limit=100` 按响应 `nextCursor` 连续翻页（最多 50 页保护 + 去重游标防循环），再逐会话 `GET /api/v1/sessions/:id/messages?limit=200` 拉取最近一页并记录该会话的 `nextCursor`；单个会话 404（已被删除）跳过，其他错误整体失败且不改动本机状态；同一时刻仅一个同步请求（in-flight 去重）。
+  - 加载更早消息：对话页顶部在存在该会话 `nextCursor` 时展示「加载更早的云端消息」，按 `GET /api/v1/sessions/:id/messages?limit=200&cursor=` 每页 200 条向更早方向翻页，经同一合并逻辑按时间插入；加载失败保留已有消息并可重试，重复加载幂等；401 时引导登录。
   - 合并规则（纯逻辑 `src/core/sync.ts`，单测覆盖）：按 `serverSessionId` / 会话 id 匹配本机会话（无匹配则按远端 `agentId` 新建会话并加入对应智能体列表）；助手消息优先按 `serverMessageId` 匹配，其余按角色 + 文本 + 最近时间配对，保留本机消息 id / 附件引用；远端文本、步骤、来源、用量、结束原因、产物引用为权威内容，本机已缓存产物内容在 `artifactId` 一致时保留；本机 BYOK 消息、系统提示与未同步内容保留；远端消息按 `createdAt` 插入；重复拉取幂等不产生重复消息；保留本机非「新会话」标题，不改动当前选中会话。
-  - 不删除云端已删除的本地会话；BYOK / 本机未同步消息不会回传云端；单次最多拉取 100 个会话、每会话最近 200 条消息（暂无分页）。
+  - 不删除云端已删除的本地会话；BYOK / 本机未同步消息不会回传云端；分页规则：会话每页 100 自动翻页（最多 50 页保护），消息每页 200（首屏最近一页 + 对话页按需加载更早页）；游标由服务端生成并校验，客户端只原样回传。
 - **额度流水**：
-  - 「我的 → 额度流水」打开独立页面，调用 `GET /api/v1/quota/ledger?limit=50`；展示原因（发送前预估 / 完成实扣 / 停止生成扣费 / 失败未扣费 / 套餐额度调整 / 额度退回）、delta 文案（`delta` 为已用点数增量，≥0）、meta 白名单摘要、创建时间与周期起点；覆盖首次加载、空态、错误重试、保留旧数据的内联刷新失败提示与手动刷新。
+  - 「我的 → 额度流水」打开独立页面，调用 `GET /api/v1/quota/ledger?limit=50`（响应带 `nextCursor`）；展示原因（发送前预估 / 完成实扣 / 停止生成扣费 / 失败未扣费 / 套餐额度调整 / 额度退回）、delta 文案（`delta` 为已用点数增量，≥0）、meta 白名单摘要、创建时间与周期起点；覆盖首次加载、空态、错误重试、保留旧数据的内联刷新失败提示与手动刷新。
+  - 列表底部「加载更多流水」带 `cursor` 拉取下一页增量追加并按 `id` 去重；加载更多失败保留已展示流水并显示重试；到底后提示已显示全部 N 条；手动刷新重新拉取第一页。
 - **分享管理与创建**：
-  - 「会话」浮层「分享当前对话（只读链接）」将当前非系统消息（用户 / 助手文本、助手模型名）与去重来源（≤50）、最近产物构造成 `CreateShareRequest` 白名单（`buildShareRequestFromSession`，截断至契约上限：200 条消息 / 单条 20,000 字 / 标题 200 字），经 `CreateShareRequestSchema` 校验后 `POST /api/v1/shares`，成功后复制链接并提示；空会话禁用；永不含 `apiKey`。
+  - 「会话」浮层「分享当前对话（只读链接）」与消息操作「分享此消息」均打开分享浮层，展示分享范围并可切换「隐藏附件与文档引用」开关：开启后请求 `hideAttachments: true`，不发送文档附件引用 / 页码 / 段落 / 原文摘录（公网来源标题与链接、产物仍保留），服务端再次过滤并在快照标记 `hideAttachments`，Web 只读页显示隐藏提示且不渲染附件相关引用。
+  - 整段会话由 `buildShareRequestFromSession(session, { hideAttachments })` 将非系统消息（用户 / 助手文本、助手模型名）与去重来源（≤50）、最近产物构造成 `CreateShareRequest` 白名单（截断至契约上限：200 条消息 / 单条 20,000 字 / 标题 200 字）；单条消息由 `buildShareRequestForMessage(session, messageId, { hideAttachments })` 只包含该条消息文本 / 模型名及该消息自己的来源与产物（系统提示、空消息或不存在消息返回空并禁用/提示），两者均经 `CreateShareRequestSchema` 校验后 `POST /api/v1/shares`，成功后复制链接并提示；空会话不可分享；永不含 `apiKey`。
   - 「我的 → 我的分享」调用 `GET /api/v1/shares`，展示有效 / 已撤销 / 已过期状态、创建 / 撤销 / 过期时间；有效链接可复制或打开，撤销经二次确认调用 `DELETE /api/v1/shares/:token`（服务端按归属校验，撤销后公开访问返回 410）并刷新列表；覆盖加载、空态（引导去会话分享）、错误重试与内联刷新失败提示；仅展示当前登录账号的分享。
 - **会话切换**：
   - 每个智能体维护独立会话列表与当前会话；同一智能体可新建多个会话并在「会话」浮层切换、清空、导出；各智能体历史互不串上下文；合并后的云端会话标注「已同步云端」，仅本机会话标注「仅本机」。
@@ -73,7 +76,7 @@
 | 游客体验令牌 | `expo-secure-store`（`yai.auth.guest`） | 仅本机安全存储；1 次体验用完后保留「已用完」标记；删除全部本地数据时清除 |
 | 模拟购买记录（mock IAP） | `expo-secure-store`（`yai.iap.mock.purchases.v1`） | 仅 mock 模式的本地购买元数据（商品 / 交易号 / 过期时间，非支付凭据）；用于演示恢复购买；真实模式使用商店 SDK 票据 |
 | 模型元数据 / 会话 / 消息 / 文档摘要 / 偏好 | AsyncStorage（`yai.mobile.state.v1`） | 保存前经 `normalizeState` 白名单归一化，持久化文本中不出现 `apiKey`；跨设备拉取的会话 / 消息与 `artifactId` 引用同样只保存白名单字段，不含 Key |
-| 历史同步状态 / 额度流水 / 分享列表 | 内存（页面 / 控制器状态） | 每次进入页面或触发同步重新从服务端拉取，不写入本机存储 |
+| 历史同步状态 / 分页游标 / 额度流水 / 分享列表 | 内存（页面 / 控制器状态） | 每次进入页面或触发同步重新从服务端拉取，不写入本机存储；历史游标按 `serverSessionId -> nextCursor` 仅保存在控制器内存，用于对话页加载更早消息 |
 | 导出文件 / 产物文件 | `Paths.cache` | 临时导出后调用系统分享；不写入云端 |
 
 ## 4. 模块结构
@@ -86,37 +89,38 @@ apps/mobile/
 │   ├── api/errors.ts               # ApiError 与统一错误信封解析
 │   ├── core/                       # 纯逻辑（无 RN / Expo 依赖，单测覆盖）
 │   │   ├── state.ts                # 状态初始化 / 归一化、会话 / 消息、模型切换与删除、SSE 事件归约、重新生成准备
-│   │   ├── sync.ts                 # 跨设备历史拉取后的会话 / 消息合并、统计与同步状态文案
+│   │   ├── sync.ts                 # 跨设备历史拉取后的会话 / 消息合并（含更早分页插入）、统计与同步状态文案
 │   │   ├── ledger.ts               # 额度流水原因标签 / tone / delta / meta 白名单摘要
-│   │   ├── shares.ts               # 分享状态文案、生命周期文案、从会话构造严格白名单分享请求
+│   │   ├── shares.ts               # 分享状态文案、生命周期文案、整段会话 / 单条消息白名单分享请求与 hideAttachments
 │   │   ├── guestSession.ts         # 游客会话解析 / 序列化 / 过期与次数判断
 │   │   ├── iap.ts                  # 模拟购买负载 / 时长 / 白名单解析 / 权益有效期文案
 │   │   ├── models.ts / quota.ts / format.ts / attachments.ts / authSession.ts / export.ts / history.ts / ids.ts
 │   ├── config/                     # api.ts（服务端地址）/ iap.ts（EXPO_PUBLIC_IAP_MODE）
-│   ├── hooks/useAppController.ts   # 应用控制器：状态 + API + 流式 + 游客体验 + IAP + 附件上传 + 跨设备历史同步 + 账号子页 + 分享管理 + 导出 / 删除 + 浮层
+│   ├── hooks/useAppController.ts   # 应用控制器：状态 + API + 流式 + 游客体验 + IAP + 附件上传 + 跨设备历史分页同步 / 更早消息 + 账号子页 + 分享浮层 / 单条消息分享 + 导出 / 删除 + 浮层
 │   ├── security/                   # keyStore.ts（Key）/ sessionStore.ts（登录令牌 + 游客令牌）
 │   ├── storage/localStore.ts       # AsyncStorage 本机持久化
 │   ├── services/                   # iapService.ts（mock / live 可插拔）/ 附件选择 / 文本与二进制分享
 │   ├── providers/directClient.ts   # BYOK 设备端直连（沿用）
 │   ├── components/                 # ui.tsx / sheets.tsx / MessageItem.tsx / MarkdownText.tsx
 │   └── screens/                    # Launch / Chat / Agents / Models / Config / Me / Login / Ledger / Shares
-└── test/                           # vitest 单测（core 21 个 + account 7 个 + serverClient 23 个）
+└── test/                           # vitest 单测（core 21 个 + account 10 个 + serverClient 24 个）
 ```
 
 ## 5. 验证情况（2026-12-25）
 
-**已执行并通过（本轮账号页补齐后重跑）：**
+**已执行并通过（本轮移动端细节补齐后重跑）：**
 
 - `pnpm --filter @yai/mobile typecheck`：`tsc --noEmit` 通过。
-- `pnpm --filter @yai/mobile test`：**51 个单测通过**（`core.test.ts` 21 个 + `account.test.ts` 7 个 + `serverClient.test.ts` 23 个）：
+- `pnpm --filter @yai/mobile test`：**55 个单测通过**（`core.test.ts` 21 个 + `account.test.ts` 10 个 + `serverClient.test.ts` 24 个）：
   - 状态核心：每智能体独立会话、多会话新建 / 切换 / 清空、同会话切换模型系统提示与旧标注、SSE 事件顺序与额度同步、停止 / 拒答 / 失败、重新生成不重复用户消息（含发送前失败不携带 `regenerateOf`）、删除模型回退与提示、持久化归一化 / 脱敏（剔除 `apiKey` 与未知字段）、导出包不含明文 Key 且含产物内容、文档校验、登录会话解析、游客会话解析 / 过期与次数判断、mock 购买负载时长 / 白名单解析 / 权益有效期、额度 helper、历史构造。
-  - 账号页纯逻辑（`account.test.ts`）：跨设备会话 / 消息合并（按 `serverMessageId` / 内容 + 最近时间配对、本地 id / 附件 / 系统提示 / BYOK 消息保留、远端权威字段与产物引用、按时间插入、新会话加入对应智能体、当前会话不变、重复拉取幂等）、本地流式占位升级为远端完整回答、空列表 / 未知智能体跳过 / 同步状态文案、`artifactId` 持久化归一化且不落 `apiKey`、额度流水原因 / delta / meta 摘要、分享状态 / 生命周期文案、从会话构造白名单分享请求（过滤系统提示 / 空消息、去重来源、截断上限、不含 `apiKey`）。
-  - API 客户端：验证码登录与 session 保存、strict 校验拦截非法入参、429 限流信封、401 refresh 轮换重试、refresh 失败清会话回调、登出、SSE 事件顺序与契约校验、402 额度错误信封、abort 返回已停止、上传 presign / 直传不带登录令牌 / host 改写 / complete、文档列表与详情、产物导出与 UTF-8 文件名、游客会话领取 / 游客令牌对话不写登录态、`GUEST_CHAT_EXHAUSTED` 错误码保留、订阅校验 / 恢复 / 状态 / 额度流水 API 与错误映射、strict 拦截 apiKey；新增跨设备会话列表 / 消息拉取 / 创建 / 修改 / 删除与 query strict 校验、分享列表 / 创建 / 撤销与白名单 strict 校验 / 403 映射、额度流水 limit 1–100 校验。
-- `npx expo export --platform ios --output-dir /tmp/yai-mobile-export`：Metro 成功产出 iOS bundle（782 modules，2.6MB），说明 JS/TS 依赖与新增页面 / 组件树可被 Expo 正常打包。
-- `pnpm check`（全仓）：`packages/shared` 25 个单测通过；`apps/mobile` 51 个单测通过；`apps/server` 100 个单测通过，10 个 Postgres 集成测试因未设置 `TEST_DATABASE_URL` 跳过；全仓 typecheck 通过。
-- **真实服务端联调冒烟（第 4 项阶段）**（服务端 `buildApp` + 内存仓储，无需 PostgreSQL；使用移动端 `ServerClient` + Node `fetch`）：
+  - 账号页纯逻辑（`account.test.ts`）：跨设备会话 / 消息合并（按 `serverMessageId` / 内容 + 最近时间配对、本地 id / 附件 / 系统提示 / BYOK 消息保留、远端权威字段与产物引用、按时间插入、新会话加入对应智能体、当前会话不变、重复拉取幂等）、更早分页插入与重复拉取幂等、本地流式占位升级为远端完整回答、空列表 / 未知智能体跳过 / 同步状态文案、`artifactId` 持久化归一化且不落 `apiKey`、额度流水原因 / delta / meta 摘要、分享状态 / 生命周期文案、从会话构造白名单分享请求（过滤系统提示 / 空消息、去重来源、截断上限、不含 `apiKey`）、`hideAttachments` 隐藏文档附件来源、单条消息分享仅带该消息及其自身来源 / 产物。
+  - API 客户端：验证码登录与 session 保存、strict 校验拦截非法入参、429 限流信封、401 refresh 轮换重试、refresh 失败清会话回调、登出、SSE 事件顺序与契约校验、402 额度错误信封、abort 返回已停止、上传 presign / 直传不带登录令牌 / host 改写 / complete、文档列表与详情、产物导出与 UTF-8 文件名、游客会话领取 / 游客令牌对话不写登录态、`GUEST_CHAT_EXHAUSTED` 错误码保留、订阅校验 / 恢复 / 状态 / 额度流水 API 与错误映射、strict 拦截 apiKey；跨设备会话列表 / 消息拉取 / 创建 / 修改 / 删除与 query strict 校验、分享列表 / 创建 / 撤销与白名单 strict 校验 / 403 映射、额度流水 limit 1–100 校验；新增会话 / 消息 / 额度流水 `limit + cursor` 查询参数与 `nextCursor` 解析、空游标 / 额外字段 strict 拦截。
+- `npx expo export --platform ios --output-dir /tmp/yai-mobile-export`（在 `apps/mobile` 下执行）：Metro 成功产出 iOS bundle（782 modules，2.6MB），说明 JS/TS 依赖与新增页面 / 组件树可被 Expo 正常打包。
+- `pnpm check`（全仓）：`packages/shared` 25 个单测通过；`apps/mobile` 55 个单测通过；`apps/server` 104 个单测通过（新增 4 个分页与 `hideAttachments` 测试），10 个 Postgres 集成测试因未设置 `TEST_DATABASE_URL` 跳过；全仓 typecheck（含 Web 只读页）通过。
+- `pnpm build`：服务端 tsup 打包与 Web Next.js 生产构建（含 `/s/[token]`）通过。
+- **既有真实服务端联调冒烟（前序阶段记录，本轮未重跑）**（服务端 `buildApp` + 内存仓储，无需 PostgreSQL；使用移动端 `ServerClient` + Node `fetch`）：
   - 验证码登录 → `GET /quota` → 通用对话 SSE → 上传 TXT（presign / PUT / complete，4 分块）→ 文档问答（真实段落引用 + `GET /documents/:id` 分块定位）→ 研究任务（6 个来源 + 产物）→ 导出 MD（2498 字节）与 PDF（`%PDF-`，100110 字节）→ 额度同步 → 登出后 401 全链路通过。
-- **真实 HTTP 冒烟（第 5 项，服务端构建产物 + PostgreSQL 17 + pgvector，19/19 通过）**：游客领取 → 通用对话（0 扣费）→ 二次 `GUEST_CHAT_EXHAUSTED`；登录 → 免费额度 → mock Apple 收据校验（Pro 1200，响应不含收据）→ 重复校验幂等 → 额度 / 单笔 adjust 流水 / 订阅状态 → mock Google 恢复购买 → 会话创建 / 对话 / 消息 / 修改 / 列表 / 删除 → 分享列表。移动端客户端协议由 `serverClient.test.ts` 覆盖。
+- **既有真实 HTTP 冒烟（第 5 项前序阶段，服务端构建产物 + PostgreSQL 17 + pgvector，19/19 通过）**：游客领取 → 通用对话（0 扣费）→ 二次 `GUEST_CHAT_EXHAUSTED`；登录 → 免费额度 → mock Apple 收据校验（Pro 1200，响应不含收据）→ 重复校验幂等 → 额度 / 单笔 adjust 流水 / 订阅状态 → mock Google 恢复购买 → 会话创建 / 对话 / 消息 / 修改 / 列表 / 删除 → 分享列表。移动端客户端协议由 `serverClient.test.ts` 覆盖。
 
 **未执行 / 受环境限制：**
 
@@ -127,15 +131,16 @@ apps/mobile/
   - `expo/fetch` 在原生环境的流式中止行为（`@yai/shared` 已用注入 fetch 单测覆盖逻辑，服务端 SSE abort 已有单测）；
   - Android 局域网明文流量配置（上线前需 network security config 限定私有网段）；
   - **真实应用商店 IAP**：当前构建未打包 `expo-iap` / StoreKit / Play Billing，无 App Store Connect / Google Play 商品与沙箱账号；`EXPO_PUBLIC_IAP_MODE=live` 仅预留入口并显式报错。真实购买、收据获取、恢复购买与商店结算待真机与商店配置验证（服务端真实协议已用本地 HTTP 替身验证，见边界文档 2.3）。
-  - **本轮新增账号界面**：额度流水页、我的分享页、会话浮层同步状态与分享按钮仅通过 typecheck / 单测 / Metro 打包验证，未在模拟器或真机渲染与交互验收；系统剪贴板复制分享链接、`Linking.openURL` 打开只读分享页、确认弹层撤销与跨设备同步后的实际滚动 / 空态展示待真机确认。移动端新增客户端方法通过注入 fetch 单测覆盖契约与错误映射，未连接真实 Postgres 服务端做端到端 UI 联调（服务端账号接口已有既有 19/19 HTTP 冒烟覆盖）。
+  - **本轮新增 / 变更界面**：分享浮层（含隐藏附件开关）、消息操作「分享此消息」、对话页「加载更早的云端消息」、额度流水「加载更多流水」仅通过 typecheck / 单测 / Metro 打包验证，未在模拟器或真机渲染与交互验收；系统剪贴板复制分享链接、`Linking.openURL` 打开只读分享页、确认弹层撤销、跨设备同步分页滚动与加载更多失败重试待真机确认。移动端新增客户端方法通过注入 fetch 单测覆盖契约与错误映射，未连接真实 Postgres 服务端做端到端 UI 联调。
+  - **PostgreSQL 实测限制**：本轮环境无 PostgreSQL 实例 / 未设置 `TEST_DATABASE_URL`，10 个 Postgres 集成测试跳过；新增迁移 `0005_pagination_indexes.sql` 与 Postgres keyset 分页 SQL 仅通过类型检查与代码审阅，待有 PostgreSQL 16+ / pgvector 环境执行 `pnpm db:migrate` 与集成测试验证。
 
 ## 6. 遗留问题与后续
 
-1. **会话云同步（已接入拉取与合并）**：已支持登录 / 启动 / 打开会话浮层自动拉取与手动同步，并将云端会话 / 消息合并进本机；剩余边界：本机 BYOK 与本机未同步内容不会回传云端；本地会话标题修改 / 删除不推送服务端；云端已删除的会话不会从本机移除；单次仅拉取最近 100 个会话、每会话最近 200 条消息，暂无分页 / 游标；会话文档附件范围不随历史恢复；冲突策略为「远端消息权威 + 本地保留未同步内容」，无逐条冲突选择 UI；真机弱网与大量会话性能待验收。
+1. **会话云同步（已接入分页拉取与合并）**：已支持登录 / 启动 / 打开会话浮层自动拉取与手动同步，会话按 `nextCursor` 自动翻页（每页 100，最多 50 页保护），每会话首屏拉取最近 200 条消息并在对话页按需「加载更早的云端消息」（每页 200）；剩余边界：本机 BYOK 与本机未同步内容不会回传云端；本地会话标题修改 / 删除不推送服务端；云端已删除的会话不会从本机移除；超过 50 页的极端会话量未继续加载；会话文档附件范围不随历史恢复；冲突策略为「远端消息权威 + 本地保留未同步内容」，无逐条冲突选择 UI；真机弱网与大量会话性能待验收。
 2. **游客体验已落地（mock 验证）**：服务端原子限制 1 次内置通用对话、移动端首聊直发并在用完后引导登录；剩余边界：限制按游客令牌 + 每 IP 发放限流，非设备强绑定，多实例限流待 Redis；真机 UI 体验待验收。
 3. **IAP 待真实商店 / 真机**：服务端已实现可插拔 mock / Apple verifyReceipt / Google subscriptionsv2 校验、恢复购买、Pro 权益与额度更新，移动端已接入模拟购买 / 恢复购买 / 有效期；真实商店凭据、沙箱测试购买、移动端商店 SDK 打包与真机结算待后续（Apple 建议迁移 App Store Server API + JWS；Google 需服务账号令牌自动刷新与退款通知）。
-4. **额度流水与分享管理（已接入）**：额度流水页与我的分享页已提供加载 / 空 / 错误重试与刷新；剩余边界：流水仅拉取最近 50 条（服务端上限 100，暂无分页 / 按周期筛选）；分享创建仅支持整段当前会话，暂无单条消息分享 / 图片分享 / `hideAttachments` 开关；真机剪贴板、打开链接与撤销确认交互待验收。
-5. **分享**：整段会话的只读链接创建（`POST /api/v1/shares`）与「我的分享」列表 / 复制 / 打开 / 撤销已实现；图片分享、隐藏附件开关、单条消息分享待补。
+4. **额度流水与分享管理（已接入分页与分享细节）**：额度流水支持游标分页与「加载更多流水」；整段会话与单条消息均可分享，分享浮层支持 `hideAttachments`（隐藏附件与文档引用）；剩余边界：流水暂无按周期筛选 / 导出，分享图片尚未支持，隐藏附件开关无独立预览确认页；真机剪贴板、打开链接与撤销确认交互待验收。
+5. **分享**：整段会话 / 单条消息的只读链接创建（`POST /api/v1/shares`）、`hideAttachments` 开关（服务端过滤文档附件来源并在快照标记，Web 只读页显示隐藏提示）与「我的分享」列表 / 复制 / 打开 / 撤销已实现；图片分享仍待补；Web 只读页与撤销二次确认交互待真机 / 浏览器验收。
 6. **附件删除**：服务端暂无删除附件接口；移动端「移除」仅从当前会话文件范围移除，不删除服务端文件对象。
 7. **原生运行时验证**：需在模拟器 / 真机补 AC-A01~A05、B01~B08、C01~C02、C04 的逐条验收，重点确认 Keychain / Keystore、文件选择与分享、原生流式停止与弱网错误提示、游客首聊与 Pro 模拟 / 恢复购买流程。
 8. **样式与可访问性**：当前为功能完整的最小视觉实现，未做完整动效、深色模式与逐控件无障碍标签。

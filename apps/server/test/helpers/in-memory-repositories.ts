@@ -19,6 +19,32 @@ import type {
   UserRecord,
 } from '../../src/db/repositories';
 
+/** 比较两条记录是否严格排在游标之后（时间倒序 + id 倒序）。 */
+function isBeforeCursor(
+  createdAt: Date,
+  id: string,
+  cursor: { createdAt: Date; id: string },
+): boolean {
+  const timeDiff = createdAt.getTime() - cursor.createdAt.getTime();
+  if (timeDiff !== 0) return timeDiff < 0;
+  return id < cursor.id;
+}
+
+function isBeforeSessionCursor(
+  session: { updatedAt: Date; createdAt: Date; id: string },
+  cursor: { updatedAt: Date; createdAt: Date; id: string },
+): boolean {
+  const updatedDiff = session.updatedAt.getTime() - cursor.updatedAt.getTime();
+  if (updatedDiff !== 0) return updatedDiff < 0;
+  const createdDiff = session.createdAt.getTime() - cursor.createdAt.getTime();
+  if (createdDiff !== 0) return createdDiff < 0;
+  return session.id < cursor.id;
+}
+
+function compareTextAsc(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 /** 仅用于单元测试的内存仓储替身；生产路径始终使用 Postgres 实现。 */
 export function createInMemoryRepositories(): Repositories {
   const users = new Map<string, UserRecord>();
@@ -35,7 +61,13 @@ export function createInMemoryRepositories(): Repositories {
   const authSessions = new Map<string, AuthSessionRecord>();
   const guestSessions = new Map<string, GuestSessionRecord>();
 
-  const now = () => new Date();
+  // 单调递增时间，避免同一毫秒内连续写入时排序不稳定（接近 Postgres 的行级时间精度）。
+  let lastTimestamp = 0;
+  const now = () => {
+    const current = Date.now();
+    lastTimestamp = current > lastTimestamp ? current : lastTimestamp + 1;
+    return new Date(lastTimestamp);
+  };
 
   const ensureUser = (id: string): UserRecord => {
     const existing = users.get(id);
@@ -114,8 +146,15 @@ export function createInMemoryRepositories(): Repositories {
     },
     async listLedger(userId, options = {}) {
       return ledger
-        .filter((entry) => entry.userId === userId)
-        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .filter(
+          (entry) =>
+            entry.userId === userId &&
+            (!options.before || isBeforeCursor(entry.createdAt, entry.id, options.before)),
+        )
+        .sort(
+          (a, b) =>
+            b.createdAt.getTime() - a.createdAt.getTime() || compareTextAsc(b.id, a.id),
+        )
         .slice(0, options.limit ?? 50);
     },
     async setPlan(input) {
@@ -190,8 +229,18 @@ export function createInMemoryRepositories(): Repositories {
       },
       async listByUser(userId, options = {}) {
         return [...sessions.values()]
-          .filter((session) => session.userId === userId && (!options.agentId || session.agentId === options.agentId))
-          .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+          .filter(
+            (session) =>
+              session.userId === userId &&
+              (!options.agentId || session.agentId === options.agentId) &&
+              (!options.before || isBeforeSessionCursor(session, options.before)),
+          )
+          .sort(
+            (a, b) =>
+              b.updatedAt.getTime() - a.updatedAt.getTime() ||
+              b.createdAt.getTime() - a.createdAt.getTime() ||
+              compareTextAsc(b.id, a.id),
+          )
           .slice(0, options.limit ?? Infinity)
           .map((session) => ({ ...session }));
       },
@@ -249,8 +298,15 @@ export function createInMemoryRepositories(): Repositories {
       },
       async listBySession(sessionId, options = {}) {
         const list = [...messages.values()]
-          .filter((message) => message.sessionId === sessionId)
-          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+          .filter(
+            (message) =>
+              message.sessionId === sessionId &&
+              (!options.before || isBeforeCursor(message.createdAt, message.id, options.before)),
+          )
+          .sort(
+            (a, b) =>
+              a.createdAt.getTime() - b.createdAt.getTime() || compareTextAsc(a.id, b.id),
+          );
         const limited = options.limit !== undefined ? list.slice(-options.limit) : list;
         return limited.map((message) => ({ ...message }));
       },

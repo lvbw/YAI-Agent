@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { QuotaLedgerEntry, SessionMessage, SessionSummary, Source } from '@yai/shared';
 import { ledgerDeltaText, ledgerMetaSummary, ledgerReasonLabel, ledgerReasonTone } from '../src/core/ledger';
 import {
+  buildShareRequestForMessage,
   buildShareRequestFromSession,
   shareIsActive,
   shareLifecycleText,
@@ -380,6 +381,41 @@ describe('cross-device history merge', () => {
     ).toBe('已同步 2 个云端会话（新增 1，合并 1，新增 3 条消息）');
   });
 
+  it('inserts an older history page before existing messages and stays idempotent when re-fetched', () => {
+    const { state: local, sessionId } = buildLocalGeneralState();
+    const olderPage: RemoteSessionBundle[] = [
+      {
+        session: remoteSession('srv-s1', 'general', null, '2026-12-25T09:59:00.000Z', '2026-12-25T10:05:01.000Z'),
+        messages: [
+          remoteMessage({
+            id: 'm-old-u',
+            role: 'user',
+            content: '更早的问题',
+            createdAt: '2026-12-25T09:30:00.000Z',
+          }),
+          remoteMessage({
+            id: 'm-old-a',
+            role: 'assistant',
+            content: '更早的回答',
+            createdAt: '2026-12-25T09:30:01.000Z',
+            modelSource: 'builtin',
+            modelLabel: 'YAI 极速',
+            finishReason: 'stop',
+          }),
+        ],
+      },
+    ];
+    const first = mergeRemoteHistory(local, olderPage);
+    const session = getSession(first.state, sessionId)!;
+    expect(session.messages.map((message) => message.id).slice(0, 2)).toEqual(['m-old-u', 'm-old-a']);
+    expect(session.messages.find((message) => message.id === 'u_local_1')?.text).toBe('第一问');
+    expect(first.stats).toMatchObject({ addedMessages: 2, updatedSessions: 1 });
+
+    const second = mergeRemoteHistory(first.state, olderPage);
+    expect(second.stats).toMatchObject({ addedMessages: 0, updatedMessages: 2 });
+    expect(getSession(second.state, sessionId)!.messages).toHaveLength(session.messages.length);
+  });
+
   it('keeps artifactId in normalized local state without allowing unknown / secret fields', () => {
     const raw = {
       sessions: {
@@ -533,5 +569,126 @@ describe('share management helpers', () => {
     expect(truncated.messages).toHaveLength(200);
     expect(truncated.messages[0]!.text).toBe('消息 5');
     expect(truncated.messages.at(-1)!.text).toHaveLength(20_000);
+  });
+
+  it('hides attachment sources when hideAttachments is enabled while keeping public sources', () => {
+    const session: ConversationSession = {
+      id: 'local-hide',
+      agentId: 'document',
+      title: '文档问答',
+      createdAt: '2026-12-25T10:00:00.000Z',
+      updatedAt: '2026-12-25T10:00:01.000Z',
+      messages: [
+        { id: 'u1', role: 'user', text: '文件讲了什么？', createdAt: '2026-12-25T10:00:00.000Z', attachmentIds: ['att-1'] },
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '结论如下',
+          createdAt: '2026-12-25T10:00:01.000Z',
+          modelName: 'YAI 深度',
+          sources: [
+            { id: 'web-1', title: '公开来源', domain: 'example.com', url: 'https://example.com' },
+            {
+              id: 'doc-1',
+              title: '内部文件.pdf',
+              attachmentId: 'att-1',
+              page: 2,
+              paragraph: 4,
+              quote: '内部原文摘录',
+            },
+          ],
+        },
+      ],
+      documents: [],
+    };
+    const hidden = buildShareRequestFromSession(session, { hideAttachments: true })!;
+    expect(hidden.hideAttachments).toBe(true);
+    expect(hidden.sources).toEqual([
+      { id: 'web-1', title: '公开来源', domain: 'example.com', url: 'https://example.com' },
+    ]);
+    expect(JSON.stringify(hidden)).not.toContain('att-1');
+    expect(JSON.stringify(hidden)).not.toContain('内部原文摘录');
+
+    const visible = buildShareRequestFromSession(session)!;
+    expect(visible).not.toHaveProperty('hideAttachments');
+    expect(visible.sources).toHaveLength(2);
+  });
+
+  it('builds a single-message share with only that message and its own sources / artifact', () => {
+    const session: ConversationSession = {
+      id: 'local-single',
+      agentId: 'research',
+      title: '整段会话标题',
+      createdAt: '2026-12-25T10:00:00.000Z',
+      updatedAt: '2026-12-25T10:02:00.000Z',
+      messages: [
+        { id: 'sys', role: 'system', text: '已切换到 YAI 深度，上下文保留', createdAt: '2026-12-25T10:00:00.000Z' },
+        { id: 'u1', role: 'user', text: '调研主题是？', createdAt: '2026-12-25T10:00:01.000Z' },
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '第一条回答',
+          createdAt: '2026-12-25T10:00:02.000Z',
+          modelName: 'YAI 深度',
+          sources: [
+            { id: 's1', title: '来源一', domain: 'example.com', url: 'https://example.com' },
+            { id: 's2', title: '来源二', url: 'https://example.org' },
+          ],
+          artifact: { id: 'art-1', title: '报告一', format: 'md', fileName: 'one.md', content: '# 一' },
+        },
+        {
+          id: 'a2',
+          role: 'assistant',
+          text: '第二条回答',
+          createdAt: '2026-12-25T10:00:03.000Z',
+          modelName: 'YAI 极速',
+          sources: [{ id: 's3', title: '来源三', url: 'https://third.example' }],
+          artifact: { id: 'art-2', title: '报告二', format: 'md', fileName: 'two.md', content: '# 二' },
+        },
+        { id: 'empty', role: 'assistant', text: '   ', createdAt: '2026-12-25T10:00:04.000Z' },
+      ],
+      documents: [],
+    };
+
+    const request = buildShareRequestForMessage(session, 'a1')!;
+    expect(request.title).toContain('第一条回答');
+    expect(request.messages).toEqual([
+      { role: 'assistant', text: '第一条回答', modelName: 'YAI 深度' },
+    ]);
+    expect(request.sources?.map((source) => source.id)).toEqual(['s1', 's2']);
+    expect(request.artifact?.id).toBe('art-1');
+    expect(JSON.stringify(request)).not.toContain('第二条回答');
+    expect(JSON.stringify(request)).not.toContain('art-2');
+
+    const userRequest = buildShareRequestForMessage(session, 'u1')!;
+    expect(userRequest.messages).toEqual([{ role: 'user', text: '调研主题是？' }]);
+    expect(userRequest).not.toHaveProperty('sources');
+    expect(userRequest).not.toHaveProperty('artifact');
+
+    const hidden = buildShareRequestForMessage(
+      {
+        ...session,
+        messages: session.messages.map((message) =>
+          message.id === 'a1'
+            ? {
+                ...message,
+                sources: [
+                  ...(message.sources ?? []),
+                  { id: 'doc-src', title: '附件.pdf', attachmentId: 'att-1', page: 1, quote: '原文' },
+                ],
+              }
+            : message,
+        ),
+      },
+      'a1',
+      { hideAttachments: true },
+    )!;
+    expect(hidden.hideAttachments).toBe(true);
+    expect(hidden.sources?.map((source) => source.id)).toEqual(['s1', 's2']);
+    expect(JSON.stringify(hidden)).not.toContain('附件.pdf');
+
+    expect(buildShareRequestForMessage(session, 'sys')).toBeNull();
+    expect(buildShareRequestForMessage(session, 'empty')).toBeNull();
+    expect(buildShareRequestForMessage(session, 'missing')).toBeNull();
   });
 });

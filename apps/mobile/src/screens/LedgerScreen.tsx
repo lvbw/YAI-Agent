@@ -8,10 +8,15 @@ import { quotaSummaryLabel } from '../core/quota';
 import { colors, radius, spacing } from '../theme';
 import { Badge, Button, Card, EmptyHint, ErrorText, Screen } from '../components/ui';
 
+const LEDGER_PAGE_SIZE = 50;
+
 export function LedgerScreen({ controller }: { controller: AppController }) {
   const [entries, setEntries] = useState<QuotaLedgerEntry[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const quota = controller.state.quota;
 
@@ -19,11 +24,13 @@ export function LedgerScreen({ controller }: { controller: AppController }) {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setLoadMoreError(null);
     controller
-      .fetchQuotaLedger(50)
+      .fetchQuotaLedger({ limit: LEDGER_PAGE_SIZE })
       .then((response) => {
         if (cancelled) return;
         setEntries(response.entries);
+        setNextCursor(response.nextCursor ?? null);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -37,6 +44,27 @@ export function LedgerScreen({ controller }: { controller: AppController }) {
     // 仅在进入页面 / 手动刷新时拉取一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
+
+  function loadMore() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    controller
+      .fetchQuotaLedger({ limit: LEDGER_PAGE_SIZE, cursor: nextCursor })
+      .then((response) => {
+        setEntries((current) => {
+          const seen = new Set(current.map((entry) => entry.id));
+          return [...current, ...response.entries.filter((entry) => !seen.has(entry.id))];
+        });
+        setNextCursor(response.nextCursor ?? null);
+      })
+      .catch((err: unknown) => {
+        setLoadMoreError(err instanceof Error ? err.message : '加载更多流水失败，请重试');
+      })
+      .finally(() => {
+        setLoadingMore(false);
+      });
+  }
 
   const firstLoading = loading && entries.length === 0;
   const refreshing = loading && entries.length > 0;
@@ -134,7 +162,33 @@ export function LedgerScreen({ controller }: { controller: AppController }) {
       ) : null}
 
       {entries.length > 0 ? (
-        <Text style={styles.footNote}>显示最近 {entries.length} 条流水（最多 50 条），按时间倒序；详细审计以服务端账本为准。</Text>
+        <View style={styles.paging}>
+          {loadMoreError ? (
+            <Card style={styles.inlineError}>
+              <View style={styles.flex}>
+                <ErrorText text={loadMoreError} />
+              </View>
+              <Button title="重试" size="sm" variant="secondary" onPress={loadMore} />
+            </Card>
+          ) : null}
+          {nextCursor ? (
+            <Button
+              title={loadingMore ? '正在加载更多流水…' : '加载更多流水'}
+              variant="secondary"
+              size="sm"
+              loading={loadingMore}
+              disabled={loadingMore}
+              onPress={loadMore}
+            />
+          ) : (
+            <Text style={styles.footNote}>已显示全部 {entries.length} 条流水，按时间倒序；详细审计以服务端账本为准。</Text>
+          )}
+          {nextCursor ? (
+            <Text style={styles.footNote}>
+              已加载 {entries.length} 条，每次加载 {LEDGER_PAGE_SIZE} 条（游标分页），按时间倒序。
+            </Text>
+          ) : null}
+        </View>
       ) : null}
     </Screen>
   );
@@ -187,5 +241,6 @@ const styles = StyleSheet.create({
   entryFoot: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm },
   entryTime: { fontSize: 11, color: colors.muted },
   entryPeriod: { fontSize: 11, color: colors.muted },
+  paging: { gap: spacing.sm, marginTop: spacing.xs },
   footNote: { fontSize: 11, color: colors.muted, lineHeight: 16, marginTop: spacing.xs },
 });

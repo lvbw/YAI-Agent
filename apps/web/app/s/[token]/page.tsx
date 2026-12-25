@@ -39,6 +39,12 @@ export default async function SharePage({ params }: { params: Promise<{ token: s
     );
   }
 
+  const sources = share.hideAttachments
+    ? (share.sources ?? []).filter(
+        (source) => !source.attachmentId && !source.page && !source.paragraph && !source.quote,
+      )
+    : share.sources ?? [];
+
   return (
     <main className="shell">
       <header className="header">
@@ -47,6 +53,9 @@ export default async function SharePage({ params }: { params: Promise<{ token: s
         <p className="muted">
           创建于 {new Date(share.createdAt).toLocaleString('zh-CN')} · 不可编辑、不可继续对话
         </p>
+        {share.hideAttachments ? (
+          <p className="muted">分享者已隐藏附件与文档引用，仅展示对话正文、模型名称与公网来源。</p>
+        ) : null}
       </header>
 
       <section className="card">
@@ -61,11 +70,11 @@ export default async function SharePage({ params }: { params: Promise<{ token: s
         ))}
       </section>
 
-      {share.sources && share.sources.length > 0 ? (
+      {sources.length > 0 ? (
         <section className="card">
           <h2>来源</h2>
           <ol className="sources">
-            {share.sources.map((source) => (
+            {sources.map((source) => (
               <li key={source.id}>
                 {source.url ? (
                   <a href={source.url} target="_blank" rel="noreferrer noopener">

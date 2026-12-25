@@ -191,6 +191,7 @@ describePostgres('postgres repositories (integration)', () => {
         '0002_auth.sql',
         '0003_documents_research.sql',
         '0004_iap_account.sql',
+        '0005_pagination_indexes.sql',
       ]),
     );
   });

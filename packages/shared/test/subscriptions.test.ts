@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CreateSessionRequestSchema,
+  ListMessagesQuerySchema,
+  ListQuotaLedgerQuerySchema,
   ListSessionsQuerySchema,
   UpdateSessionRequestSchema,
 } from '../src/account';
+import { CreateShareRequestSchema } from '../src/share';
 import {
   DEFAULT_PRO_PRODUCT_IDS,
   SubscriptionEntitlementSchema,
@@ -100,7 +103,42 @@ describe('subscription & account contracts', () => {
     expect(UpdateSessionRequestSchema.safeParse({ title: ' ' }).success).toBe(false);
     expect(UpdateSessionRequestSchema.safeParse({}).success).toBe(false);
     expect(ListSessionsQuerySchema.safeParse({ agentId: 'research', limit: '20' }).success).toBe(true);
+    expect(ListSessionsQuerySchema.safeParse({ agentId: 'research', limit: '20', cursor: 'abc' }).success).toBe(
+      true,
+    );
     expect(ListSessionsQuerySchema.safeParse({ limit: 0 }).success).toBe(false);
     expect(ListSessionsQuerySchema.safeParse({ unknown: 'x' }).success).toBe(false);
+    expect(ListSessionsQuerySchema.safeParse({ cursor: '' }).success).toBe(false);
+
+    expect(ListMessagesQuerySchema.safeParse({ limit: '50', cursor: 'page-2' }).success).toBe(true);
+    expect(ListMessagesQuerySchema.safeParse({ limit: 201 }).success).toBe(false);
+    expect(ListMessagesQuerySchema.safeParse({ cursor: 'x', apiKey: 'sk' }).success).toBe(false);
+
+    expect(ListQuotaLedgerQuerySchema.safeParse({ limit: '50', cursor: 'page-2' }).success).toBe(true);
+    expect(ListQuotaLedgerQuerySchema.safeParse({ limit: 999 }).success).toBe(false);
+    expect(ListQuotaLedgerQuerySchema.safeParse({ unknown: 'x' }).success).toBe(false);
+
+    // 分享请求：hideAttachments 只允许布尔值；仍严格拒绝额外字段 / apiKey
+    expect(
+      CreateShareRequestSchema.safeParse({
+        title: '分享',
+        messages: [{ role: 'user', text: '你好' }],
+        hideAttachments: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      CreateShareRequestSchema.safeParse({
+        title: '分享',
+        messages: [{ role: 'user', text: '你好' }],
+        hideAttachments: 'yes',
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateShareRequestSchema.safeParse({
+        title: '分享',
+        messages: [{ role: 'user', text: '你好' }],
+        apiKey: 'sk-should-not-pass',
+      }).success,
+    ).toBe(false);
   });
 });

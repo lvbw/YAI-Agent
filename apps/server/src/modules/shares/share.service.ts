@@ -22,6 +22,11 @@ export interface ShareServiceOptions {
   now?: () => Date;
 }
 
+/** 文档附件来源（含附件引用 / 真实页码 / 段落 / 原文摘录），隐藏附件时从分享快照中剔除。 */
+function isAttachmentSource(source: NonNullable<CreateShareRequest['sources']>[number]): boolean {
+  return Boolean(source.attachmentId || source.page || source.paragraph || source.quote);
+}
+
 /** 只读分享（Postgres 持久化；撤销或过期后 GET 返回 410）。 */
 export class ShareService {
   private readonly repository: ShareRepository;
@@ -35,13 +40,20 @@ export class ShareService {
   /** 创建分享必须归属登录用户；token 为 256-bit 随机值。 */
   async create(input: CreateShareRequest, options: { userId: string }): Promise<ShareSnapshot> {
     const token = randomBytes(32).toString('base64url');
+    const hideAttachments = input.hideAttachments === true;
+    const sources = input.sources
+      ? hideAttachments
+        ? input.sources.filter((source) => !isAttachmentSource(source))
+        : input.sources
+      : undefined;
     const snapshot: ShareSnapshot = {
       token,
       title: input.title,
       createdAt: this.now().toISOString(),
       messages: input.messages,
-      ...(input.sources ? { sources: input.sources } : {}),
+      ...(sources && sources.length > 0 ? { sources } : {}),
       ...(input.artifact ? { artifact: input.artifact } : {}),
+      ...(hideAttachments ? { hideAttachments: true } : {}),
     };
     const record = await this.repository.create({
       token,
