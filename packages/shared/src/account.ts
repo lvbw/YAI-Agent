@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AgentIdSchema, type AgentId } from './models';
-import type { QuotaLedgerReason, Source, TaskStep, Usage } from './chat';
+import type { MessageMeta, QuotaLedgerReason, Source, TaskStep, Usage } from './chat';
 
 /**
  * 账号能力契约（Phase 2 第 5 项）：游客会话、额度流水、会话云同步。
@@ -101,6 +101,8 @@ export interface SessionMessage {
   artifactId: string | null;
   usage: Usage | null;
   finishReason: SessionFinishReason | null;
+  /** v1.1 消息元数据快照（人设 / 记忆 / 自建智能体 / 提示词版本）；旧消息为 {} 或省略。 */
+  meta?: MessageMeta;
   createdAt: string;
 }
 

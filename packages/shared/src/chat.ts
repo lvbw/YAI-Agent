@@ -37,7 +37,21 @@ export const ERROR_CODES = {
   SUBSCRIPTION_PROVIDER_UNAVAILABLE: 'SUBSCRIPTION_PROVIDER_UNAVAILABLE',
   SUBSCRIPTION_PROVIDER_ERROR: 'SUBSCRIPTION_PROVIDER_ERROR',
   SUBSCRIPTION_OWNERSHIP_CONFLICT: 'SUBSCRIPTION_OWNERSHIP_CONFLICT',
+  /** v1.1 个性化：P1 flag 关闭 / 上限 / 版本冲突 / 首版未实现 */
+  FEATURE_DISABLED: 'FEATURE_DISABLED',
+  LIMIT_EXCEEDED: 'LIMIT_EXCEEDED',
+  CONFLICT: 'CONFLICT',
+  NOT_IMPLEMENTED: 'NOT_IMPLEMENTED',
 } as const;
+
+/** 消息元数据快照（SSE message.started.meta 与 messages.meta 共用白名单）。 */
+export const MessageMetaSchema = z.strictObject({
+  personaLabel: z.string().min(1).max(120).optional(),
+  memoryCount: z.number().int().nonnegative().optional(),
+  customAgentId: z.string().min(1).max(128).optional(),
+  promptVersion: z.string().min(1).max(40).optional(),
+});
+export type MessageMeta = z.infer<typeof MessageMetaSchema>;
 
 export const ChatMessageSchema = z.strictObject({
   role: z.enum(['user', 'assistant']),
@@ -134,6 +148,8 @@ export const ChatStreamEventSchema = z.discriminatedUnion('type', [
     agentId: AgentIdSchema,
     modelId: BuiltinModelIdSchema,
     createdAt: z.string(),
+    /** v1.1 可选元数据：人设 / 记忆 / 自建智能体 / 提示词版本快照；旧服务端缺省为空。 */
+    meta: MessageMetaSchema.optional(),
   }),
   z.strictObject({ type: z.literal('step'), step: TaskStepSchema }),
   z.strictObject({ type: z.literal('delta'), text: z.string() }),
@@ -192,51 +208,5 @@ export interface QuotaSummary {
   periodEnd: string;
 }
 
-export interface AgentDefinition {
-  id: AgentId;
-  name: string;
-  description: string;
-  tools: readonly string[];
-  defaultModelId: BuiltinModelId;
-  webSearchDefault: boolean;
-  p1: boolean;
-}
-
-export const AGENTS: readonly AgentDefinition[] = [
-  {
-    id: 'general',
-    name: '通用助手',
-    description: '日常问答、改写、写作模板',
-    tools: ['可选联网'],
-    defaultModelId: 'builtin-fast',
-    webSearchDefault: false,
-    p1: false,
-  },
-  {
-    id: 'research',
-    name: '研究助手',
-    description: '联网检索、对比分析、带引用报告',
-    tools: ['联网搜索', '来源引用', '报告导出'],
-    defaultModelId: 'builtin-deep',
-    webSearchDefault: true,
-    p1: false,
-  },
-  {
-    id: 'document',
-    name: '文档助手',
-    description: '基于文件回答，引用到页码',
-    tools: ['文件检索', '原文引用', '无依据拒答'],
-    defaultModelId: 'builtin-deep',
-    webSearchDefault: false,
-    p1: false,
-  },
-];
-
-/** P1 智能体只用于展示禁用态，不可被选择。 */
-export const P1_AGENTS = [{ id: 'writing', name: '写作助手', description: '长文写作、改写与风格迁移' }] as const;
-
-export function getAgent(id: AgentId): AgentDefinition {
-  const found = AGENTS.find((agent) => agent.id === id);
-  if (!found) throw new Error(`Unknown agent: ${id}`);
-  return found;
-}
+// 官方智能体目录已抽至 ./agents.ts（AGENTS / P1_AGENTS / getAgent），
+// 通过 @yai/shared 统一导出以保持向后兼容；P1 自建智能体注册表见 ./agents.ts。
