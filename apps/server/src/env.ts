@@ -44,6 +44,28 @@ const EnvSchema = z.object({
   AUTH_ACCESS_TTL_SECONDS: z.coerce.number().int().positive().default(7200),
   AUTH_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(2_592_000),
 
+  /** 游客体验：不建账号资产，仅 1 次内置通用对话；令牌有效期与每 IP 发放限流 */
+  GUEST_SESSION_TTL_SECONDS: z.coerce.number().int().positive().max(2_592_000).default(86_400),
+  GUEST_MAX_PER_IP_PER_HOUR: z.coerce.number().int().positive().default(20),
+
+  /**
+   * IAP 订阅收据校验：mock = 本地可验证的模拟商店（零外部依赖）；
+   * live = 调用 Apple verifyReceipt / Google Play Developer API（需下方凭据）。
+   */
+  IAP_MODE: z.enum(['mock', 'live']).default('mock'),
+  IAP_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(10_000),
+  /** 允许的 Pro 商品 ID（逗号分隔），默认 yai.pro.monthly,yai.pro.yearly */
+  IAP_PRODUCT_IDS: z.string().default('yai.pro.monthly,yai.pro.yearly'),
+  /** Apple App Store 收据校验：共享密钥（必填）、可选 bundle id 校验、生产 / 沙箱端点 */
+  IAP_APPLE_SHARED_SECRET: z.string().default(''),
+  IAP_APPLE_BUNDLE_ID: z.string().default(''),
+  IAP_APPLE_BASE_URL: z.string().default('https://buy.itunes.apple.com'),
+  IAP_APPLE_SANDBOX_BASE_URL: z.string().default('https://sandbox.itunes.apple.com'),
+  /** Google Play Developer API：OAuth2 access token、包名、端点（access token 生产建议由服务账号刷新） */
+  IAP_GOOGLE_ACCESS_TOKEN: z.string().default(''),
+  IAP_GOOGLE_PACKAGE_NAME: z.string().default(''),
+  IAP_GOOGLE_BASE_URL: z.string().default('https://androidpublisher.googleapis.com'),
+
   /** Postgres 连接串；服务端启动（未注入仓储时）必填，见 .env.example */
   DATABASE_URL: z.string().default(''),
   DATABASE_SSL: z.enum(['disable', 'require']).default('disable'),
@@ -143,7 +165,29 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   if (env.NODE_ENV === 'production' && !source.AUTH_CODE_SECRET) {
     throw new Error('生产环境必须设置 AUTH_CODE_SECRET（用于验证码 HMAC 摘要）');
   }
+  const productIds = env.IAP_PRODUCT_IDS.split(',').map((item) => item.trim()).filter(Boolean);
+  if (productIds.length === 0) {
+    throw new Error('IAP_PRODUCT_IDS 至少需要配置一个 Pro 商品 ID');
+  }
+  if (env.IAP_MODE === 'live') {
+    const missing: string[] = [];
+    if (!env.IAP_APPLE_SHARED_SECRET.trim()) missing.push('IAP_APPLE_SHARED_SECRET');
+    if (!env.IAP_GOOGLE_ACCESS_TOKEN.trim()) missing.push('IAP_GOOGLE_ACCESS_TOKEN');
+    if (!env.IAP_GOOGLE_PACKAGE_NAME.trim()) missing.push('IAP_GOOGLE_PACKAGE_NAME');
+    if (missing.length > 0) {
+      throw new Error(`IAP_MODE=live 缺少环境变量: ${missing.join(', ')}`);
+    }
+    validateServiceBaseUrl(env.IAP_APPLE_BASE_URL, env.NODE_ENV, 'IAP_APPLE_BASE_URL');
+    validateServiceBaseUrl(env.IAP_APPLE_SANDBOX_BASE_URL, env.NODE_ENV, 'IAP_APPLE_SANDBOX_BASE_URL');
+    validateServiceBaseUrl(env.IAP_GOOGLE_BASE_URL, env.NODE_ENV, 'IAP_GOOGLE_BASE_URL');
+  }
   return env;
+}
+
+/** 解析逗号分隔的 Pro 商品 ID（去空白与去重）；空串时回退默认值。 */
+export function getIapProductIds(env: Pick<Env, 'IAP_PRODUCT_IDS'>): string[] {
+  const parsed = env.IAP_PRODUCT_IDS.split(',').map((item) => item.trim()).filter(Boolean);
+  return parsed.length > 0 ? [...new Set(parsed)] : ['yai.pro.monthly', 'yai.pro.yearly'];
 }
 
 export function validateServiceBaseUrl(raw: string, nodeEnv: Env['NODE_ENV'], name = 'YAI_CLOUD_BASE_URL'): void {

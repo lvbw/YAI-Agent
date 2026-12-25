@@ -167,3 +167,52 @@ describe('loadEnv research & document pipeline config', () => {
     ).toThrow(/YAI_RESEARCH_MIN_SOURCES/);
   });
 });
+
+describe('loadEnv IAP & guest config', () => {
+  it('defaults to zero-dependency mock IAP and 1 guest chat session defaults', () => {
+    const env = loadEnv({ NODE_ENV: 'test' });
+    expect(env).toMatchObject({
+      IAP_MODE: 'mock',
+      IAP_PRODUCT_IDS: 'yai.pro.monthly,yai.pro.yearly',
+      IAP_PROVIDER_TIMEOUT_MS: 10_000,
+      GUEST_SESSION_TTL_SECONDS: 86_400,
+      GUEST_MAX_PER_IP_PER_HOUR: 20,
+    });
+  });
+
+  it('requires live IAP credentials and https endpoints outside local mock', () => {
+    expect(() => loadEnv({ NODE_ENV: 'test', IAP_MODE: 'live' })).toThrow(
+      /IAP_APPLE_SHARED_SECRET.*IAP_GOOGLE_ACCESS_TOKEN.*IAP_GOOGLE_PACKAGE_NAME/,
+    );
+    const liveSource = {
+      NODE_ENV: 'test',
+      IAP_MODE: 'live',
+      IAP_APPLE_SHARED_SECRET: 'apple-secret',
+      IAP_GOOGLE_ACCESS_TOKEN: 'google-token',
+      IAP_GOOGLE_PACKAGE_NAME: 'com.yai.agent',
+    };
+    const env = loadEnv(liveSource);
+    expect(env.IAP_MODE).toBe('live');
+    expect(env.IAP_APPLE_BASE_URL).toBe('https://buy.itunes.apple.com');
+    expect(env.IAP_GOOGLE_BASE_URL).toBe('https://androidpublisher.googleapis.com');
+    // 本地 HTTP 替身仅在非生产允许
+    expect(
+      loadEnv({ ...liveSource, IAP_GOOGLE_BASE_URL: 'http://127.0.0.1:9999' }).IAP_GOOGLE_BASE_URL,
+    ).toBe('http://127.0.0.1:9999');
+    expect(() =>
+      loadEnv({
+        ...liveSource,
+        NODE_ENV: 'production',
+        AUTH_CODE_SECRET: 'prod-secret',
+        IAP_APPLE_BASE_URL: 'http://127.0.0.1:9999',
+      }),
+    ).toThrow(/https/);
+    expect(() =>
+      loadEnv({ ...liveSource, IAP_GOOGLE_BASE_URL: 'http://google.example.com' }),
+    ).toThrow(/https/);
+  });
+
+  it('rejects empty IAP product list', () => {
+    expect(() => loadEnv({ NODE_ENV: 'test', IAP_PRODUCT_IDS: ' , ' })).toThrow(/IAP_PRODUCT_IDS/);
+  });
+});

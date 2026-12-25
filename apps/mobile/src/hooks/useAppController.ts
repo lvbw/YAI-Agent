@@ -22,13 +22,16 @@ import {
   type DocumentSummary,
   type ErrorAction,
   type FetchLike,
+  type GuestSessionResponse,
   type ModelRef,
   type ProviderId,
+  type QuotaSummary,
   type Source,
+  type SubscriptionEntitlement,
 } from '@yai/shared';
 import { API_BASE_URL } from '../config/api';
 import { ApiError, isAbortError } from '../api/errors';
-import { ServerClient, type AuthStore } from '../api/serverClient';
+import { ServerClient, type AuthStore, type StreamChatHandlers } from '../api/serverClient';
 import { validatePickedDocument } from '../core/attachments';
 import { buildConversationMarkdown, buildExportBundle, serializeExportBundle } from '../core/export';
 import { buildByokHistory } from '../core/history';
@@ -70,7 +73,9 @@ import {
 import type { AppState, ChatError, ChatMessageItem } from '../core/types';
 import { newServerSessionId } from '../core/ids';
 import { deleteModelKey, loadModelKey, saveModelKey } from '../security/keyStore';
-import { loadAuthSession, saveAuthSession } from '../security/sessionStore';
+import { loadAuthSession, loadGuestSession, saveAuthSession, saveGuestSession } from '../security/sessionStore';
+import { guestSessionAvailable } from '../core/guestSession';
+import { iapClient } from '../services/iapService';
 import { pickedDocumentSize, pickDocumentAsset, readPickedDocumentBytes } from '../services/attachmentService';
 import { copyText, shareBytesExport, shareTextExport } from '../services/shareService';
 import { clearAppState, loadAppState, saveAppState } from '../storage/localStore';
@@ -114,6 +119,10 @@ export interface AppController {
   hydrated: boolean;
   state: AppState;
   auth: AuthSessionResponse | null;
+  guestSession: GuestSessionResponse | null;
+  subscription: SubscriptionEntitlement | null;
+  subscriptionBusy: boolean;
+  iapMode: 'mock' | 'live';
   screen: ScreenName;
   sheet: SheetState;
   configTarget: { modelId?: string } | null;
@@ -169,6 +178,9 @@ export interface AppController {
   exportAllData: () => Promise<void>;
   askDeleteAllData: () => void;
   exportArtifactFile: (artifact: Artifact, format: 'md' | 'pdf') => Promise<{ fileName: string; mode: 'shared' | 'saved' }>;
+  refreshSubscription: () => void;
+  purchasePro: (productId: string) => void;
+  restorePurchases: () => void;
 }
 
 const serverFetch = expoFetch as unknown as FetchLike;
@@ -205,6 +217,10 @@ export function useAppController(): AppController {
   const stateRef = useRef(state);
   const [auth, setAuth] = useState<AuthSessionResponse | null>(null);
   const authRef = useRef<AuthSessionResponse | null>(null);
+  const [guestSession, setGuestSession] = useState<GuestSessionResponse | null>(null);
+  const guestSessionRef = useRef<GuestSessionResponse | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionEntitlement | null>(null);
+  const [subscriptionBusy, setSubscriptionBusy] = useState(false);
   const [screen, setScreen] = useState<ScreenName>('launch');
   const [sheet, setSheet] = useState<SheetState>(null);
   const [configTarget, setConfigTarget] = useState<{ modelId?: string } | null>(null);
@@ -268,33 +284,94 @@ export function useAppController(): AppController {
     [authStore],
   );
 
+  const applyQuota = useCallback(
+    (quota: QuotaSummary) => {
+      updateState((current) => setQuota(current, quota));
+      const currentAuth = authRef.current;
+      if (currentAuth && currentAuth.user.plan !== quota.plan) {
+        const next: AuthSessionResponse = {
+          ...currentAuth,
+          user: { ...currentAuth.user, plan: quota.plan },
+        };
+        authRef.current = next;
+        setAuth(next);
+        void saveAuthSession(next).catch(() => undefined);
+      }
+    },
+    [updateState],
+  );
+
   const refreshQuota = useCallback(async () => {
     if (!authRef.current) return;
     try {
       const quota = await client.getQuota();
-      updateState((current) => setQuota(current, quota));
+      applyQuota(quota);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) return;
     }
-  }, [client, updateState]);
+  }, [client, applyQuota]);
 
-  // 启动时恢复本机数据与会话令牌
+  const refreshSubscription = useCallback(async () => {
+    if (!authRef.current) {
+      setSubscription(null);
+      return;
+    }
+    try {
+      const status = await client.getSubscription();
+      setSubscription(status.entitlement);
+      applyQuota(status.quota);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) return;
+    }
+  }, [client, applyQuota]);
+
+  function updateGuestSession(next: GuestSessionResponse | null) {
+    guestSessionRef.current = next;
+    setGuestSession(next);
+    void saveGuestSession(next).catch(() => undefined);
+  }
+
+  async function ensureGuestSession(): Promise<GuestSessionResponse> {
+    const existing = guestSessionRef.current;
+    if (guestSessionAvailable(existing)) return existing as GuestSessionResponse;
+    const issued = await client.requestGuestSession();
+    updateGuestSession(issued);
+    return issued;
+  }
+
+  function markGuestTrialUsed(token: string) {
+    const current = guestSessionRef.current;
+    if (current && current.guestToken === token && current.remainingChats > 0) {
+      updateGuestSession({ ...current, remainingChats: 0 });
+    }
+  }
+
+  // 启动时恢复本机数据、会话令牌与游客体验会话
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [savedState, savedAuth] = await Promise.all([loadAppState(), loadAuthSession()]);
+      const [savedState, savedAuth, savedGuest] = await Promise.all([
+        loadAppState(),
+        loadAuthSession(),
+        loadGuestSession(),
+      ]);
       if (cancelled) return;
       authRef.current = savedAuth;
       setAuth(savedAuth);
+      guestSessionRef.current = savedGuest;
+      setGuestSession(savedGuest);
       stateRef.current = savedState;
       setState(savedState);
       setHydrated(true);
-      if (savedAuth) void refreshQuota();
+      if (savedAuth) {
+        void refreshQuota();
+        void refreshSubscription();
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshQuota]);
+  }, [refreshQuota, refreshSubscription]);
 
   // 本机数据持久化（防抖；只保存白名单归一化后的安全字段）
   useEffect(() => {
@@ -315,7 +392,10 @@ export function useAppController(): AppController {
   function navigate(next: ScreenName) {
     setScreen(next);
     setSheet(null);
-    if ((next === 'models' || next === 'me') && authRef.current) void refreshQuota();
+    if ((next === 'models' || next === 'me') && authRef.current) {
+      void refreshQuota();
+      void refreshSubscription();
+    }
   }
 
   function openSheet(next: SheetState) {
@@ -323,6 +403,7 @@ export function useAppController(): AppController {
       showToast('正在生成中，先停止再切换', 'warn');
       return;
     }
+    if (next?.type === 'upgrade' && authRef.current) void refreshSubscription();
     setSheet(next);
   }
 
@@ -362,6 +443,7 @@ export function useAppController(): AppController {
     setAuth(session);
     setLogin(null);
     void refreshQuota();
+    void refreshSubscription();
     const pending = pendingAuthActionRef.current;
     pendingAuthActionRef.current = null;
     if (pending) {
@@ -389,6 +471,7 @@ export function useAppController(): AppController {
     await client.logout();
     authRef.current = null;
     setAuth(null);
+    setSubscription(null);
     updateState((current) => clearServerSessionBindings(setQuota(current, null)));
     showToast('已退出登录');
   }
@@ -585,7 +668,16 @@ export function useAppController(): AppController {
       showToast('正在生成中，先停止当前回答', 'warn');
       return;
     }
-    if (!requireLogin('登录后即可发送并同步会话', () => performSend({ text: prompt }))) return;
+    if (!authRef.current) {
+      const current = stateRef.current;
+      const resolved = resolveModel(current, current.currentModel);
+      const guestAllowed = current.currentAgent === 'general' && resolved.source === 'builtin';
+      if (!guestAllowed) {
+        if (!requireLogin('登录后可使用研究与文档助手、自有模型与文件', () => performSend({ text: prompt }))) return;
+      } else if (guestSessionRef.current && guestSessionRef.current.remainingChats <= 0) {
+        if (!requireLogin('游客体验已用完，登录后继续对话并同步历史', () => performSend({ text: prompt }))) return;
+      }
+    }
     void performSend({ text: prompt });
   }
 
@@ -594,12 +686,17 @@ export function useAppController(): AppController {
       showToast('正在生成中', 'warn');
       return;
     }
+    if (!requireLogin('登录后可重新生成或继续历史对话', () => performSend({ text: '', replaceAssistantId: messageId }))) return;
     void performSend({ text: '', replaceAssistantId: messageId });
   }
 
   function retry(message: ChatMessageItem) {
     if (streamingRef.current) {
       showToast('正在生成中', 'warn');
+      return;
+    }
+    if (!authRef.current) {
+      if (!requireLogin('登录后可重试并同步历史', () => performSend({ text: '', replaceAssistantId: message.id }))) return;
       return;
     }
     if (message.error?.code === ERROR_CODES.QUOTA_EXHAUSTED) {
@@ -684,6 +781,17 @@ export function useAppController(): AppController {
     let regenerateOf = input.regenerateOf;
     let reuseUserMessage = input.reuseUserMessage ?? false;
 
+    // 游客首次内置通用对话：先取得游客会话（1 次体验），失败则不改动消息状态
+    let guestToken: string | null = null;
+    if (!authRef.current) {
+      try {
+        guestToken = (await ensureGuestSession()).guestToken;
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '游客体验会话创建失败，请稍后重试', 'warn');
+        return;
+      }
+    }
+
     if (input.replaceAssistantId) {
       const prep = prepareRegenerate(stateRef.current, initialSession.id, input.replaceAssistantId);
       if (!prep) return;
@@ -741,23 +849,29 @@ export function useAppController(): AppController {
       ...(regenerateOf ? { regenerateOf } : {}),
     };
 
+    let guestStarted = false;
     try {
       let result: { aborted: boolean } | null = null;
       let retrySessionId = serverSessionId;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const attemptRequest = attempt === 0 ? request : { ...request, sessionId: retrySessionId };
         try {
-          result = await client.streamChat(attemptRequest, {
+          const handlers: StreamChatHandlers = {
             signal: controller.signal,
             onEvent: (event: ChatStreamEvent) => {
+              if (event.type === 'message.started') guestStarted = true;
               updateState((current) => applyStreamEvent(current, session.id, began.messageId, event));
             },
-          });
+          };
+          result = guestToken
+            ? await client.streamGuestChat(attemptRequest, guestToken, handlers)
+            : await client.streamChat(attemptRequest, handlers);
           break;
         } catch (streamError) {
           // 切换账号后旧的服务端会话 id 可能不属于当前用户：换新会话 id 重试一次
           if (
             attempt === 0 &&
+            !guestToken &&
             streamError instanceof ApiError &&
             streamError.code === ERROR_CODES.NOT_FOUND &&
             !controller.signal.aborted
@@ -775,7 +889,8 @@ export function useAppController(): AppController {
           finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stopped' }),
         );
         showToast('已停止生成，保留已生成内容');
-        setTimeout(() => void refreshQuota(), 600);
+        if (guestToken) markGuestTrialUsed(guestToken);
+        else setTimeout(() => void refreshQuota(), 600);
       } else {
         const finalMessage = getSession(stateRef.current, session.id)?.messages.find((m) => m.id === began.messageId);
         if (finalMessage?.status === 'streaming') {
@@ -783,7 +898,12 @@ export function useAppController(): AppController {
             finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stop' }),
           );
         }
-        void refreshQuota();
+        if (guestToken) {
+          markGuestTrialUsed(guestToken);
+          showToast('游客体验已使用，登录后可保存历史并继续对话');
+        } else {
+          void refreshQuota();
+        }
       }
     } catch (error) {
       if (isAbortError(error)) {
@@ -791,9 +911,21 @@ export function useAppController(): AppController {
           finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stopped' }),
         );
         showToast('已停止生成，保留已生成内容');
-        setTimeout(() => void refreshQuota(), 600);
+        if (guestToken) markGuestTrialUsed(guestToken);
+        else setTimeout(() => void refreshQuota(), 600);
       } else if (error instanceof ApiError) {
-        if (error.code === ERROR_CODES.QUOTA_CONFIRM_REQUIRED) {
+        if (
+          guestToken &&
+          (error.code === ERROR_CODES.GUEST_CHAT_EXHAUSTED || error.code === ERROR_CODES.UNAUTHORIZED)
+        ) {
+          markGuestTrialUsed(guestToken);
+          const chatError = chatErrorFromApi(error, []);
+          updateState((current) => failAssistantMessage(current, session.id, began.messageId, chatError));
+          pendingAuthActionRef.current = () =>
+            performSend({ text: '', replaceAssistantId: began.messageId, attachmentIds });
+          setLogin({ reason: '登录后继续对话并同步历史' });
+          showToast('游客体验已用完，登录后继续', 'warn');
+        } else if (error.code === ERROR_CODES.QUOTA_CONFIRM_REQUIRED) {
           const details = parseQuotaErrorDetails(error.details);
           const chatError = chatErrorFromApi(error, ['confirm_estimate', 'use_own_model', 'upgrade_pro']);
           updateState((current) => failAssistantMessage(current, session.id, began.messageId, chatError));
@@ -833,6 +965,7 @@ export function useAppController(): AppController {
         showToast(message, 'warn');
       }
     } finally {
+      if (guestToken && guestStarted) markGuestTrialUsed(guestToken);
       if (streamingRef.current?.messageId === began.messageId) {
         streamingRef.current = null;
         setStreaming(false);
@@ -1236,6 +1369,8 @@ export function useAppController(): AppController {
         await clearAppState().catch(() => undefined);
         authRef.current = null;
         setAuth(null);
+        updateGuestSession(null);
+        setSubscription(null);
         const fresh = resetLocalState();
         updateState(() => fresh);
         setSheet(null);
@@ -1256,6 +1391,56 @@ export function useAppController(): AppController {
     return { fileName: shared.fileName, mode: shared.mode };
   }
 
+  function purchasePro(productId: string) {
+    if (!requireLogin('登录后升级 Pro，订阅权益与额度同步到账号', () => purchasePro(productId))) return;
+    if (subscriptionBusy) return;
+    setSubscriptionBusy(true);
+    void (async () => {
+      try {
+        const request = await iapClient.purchase(productId);
+        const result = await client.verifySubscription(request);
+        setSubscription(result.entitlement);
+        applyQuota(result.quota);
+        if (result.entitlement.active) {
+          showToast('Pro 已生效，内置额度已更新');
+        } else {
+          showToast(result.subscription.status === 'revoked' ? '订阅已撤销，未生效' : '购买已记录，但订阅当前未生效', 'warn');
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '购买校验失败，请稍后重试', 'warn');
+      } finally {
+        setSubscriptionBusy(false);
+      }
+    })();
+  }
+
+  function restorePurchases() {
+    if (!requireLogin('登录后恢复已购买的 Pro 订阅', () => restorePurchases())) return;
+    if (subscriptionBusy) return;
+    setSubscriptionBusy(true);
+    void (async () => {
+      try {
+        const request = await iapClient.restore();
+        if (!request) {
+          showToast('没有找到可恢复的购买记录', 'warn');
+          return;
+        }
+        const result = await client.restoreSubscription(request);
+        setSubscription(result.entitlement);
+        applyQuota(result.quota);
+        if (result.entitlement.active) {
+          showToast(`已恢复 Pro 订阅（校验 ${result.restored} 笔购买）`);
+        } else {
+          showToast('未找到有效的 Pro 订阅', 'warn');
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '恢复购买失败，请稍后重试', 'warn');
+      } finally {
+        setSubscriptionBusy(false);
+      }
+    })();
+  }
+
   function openSourceDetail(source: Source) {
     setSourceDetail(source);
   }
@@ -1273,6 +1458,10 @@ export function useAppController(): AppController {
     hydrated,
     state,
     auth,
+    guestSession,
+    subscription,
+    subscriptionBusy,
+    iapMode: iapClient.mode,
     screen,
     sheet,
     configTarget,
@@ -1328,5 +1517,8 @@ export function useAppController(): AppController {
     exportAllData,
     askDeleteAllData,
     exportArtifactFile,
+    refreshSubscription: () => void refreshSubscription(),
+    purchasePro,
+    restorePurchases,
   };
 }

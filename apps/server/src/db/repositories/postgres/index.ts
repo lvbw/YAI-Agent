@@ -10,6 +10,7 @@ import { createPostgresQuotaRepository } from './quota';
 import { createPostgresShareRepository } from './shares';
 import { createPostgresSubscriptionRepository } from './subscriptions';
 import { createPostgresAuthRepository } from './auth';
+import { createPostgresGuestRepository } from './guest';
 
 export function createPostgresRepositories(pool: Pool): Repositories {
   return {
@@ -23,6 +24,7 @@ export function createPostgresRepositories(pool: Pool): Repositories {
     shares: createPostgresShareRepository(pool),
     subscriptions: createPostgresSubscriptionRepository(pool),
     auth: createPostgresAuthRepository(pool),
+    guest: createPostgresGuestRepository(pool),
   };
 }
 
@@ -36,3 +38,4 @@ export { createPostgresQuotaRepository } from './quota';
 export { createPostgresShareRepository } from './shares';
 export { createPostgresSubscriptionRepository } from './subscriptions';
 export { createPostgresAuthRepository } from './auth';
+export { createPostgresGuestRepository } from './guest';

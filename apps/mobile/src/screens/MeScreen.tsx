@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { QUOTA_PLANS } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
+import { entitlementExpiryText } from '../core/iap';
 import { dataDestinationShort, dataDestinationText, resolveModel } from '../core/models';
 import { quotaPercent, quotaPlanName, quotaSummaryLabel } from '../core/quota';
 import { colors, radius, spacing } from '../theme';
@@ -14,8 +15,8 @@ export function MeScreen({ controller }: { controller: AppController }) {
   const resolved = resolveModel(state, state.currentModel);
   const accountTitle = auth ? auth.user.phone ?? auth.user.email ?? '已登录账号' : '游客模式';
   const accountSub = auth
-    ? `${quotaPlanName(auth.user.plan)} 计划 · 账号已登录，会话随对话同步`
-    : '未登录 · 本地对话与自有模型配置仅保存在本机';
+    ? `${quotaPlanName(plan)} 计划 · 账号已登录，会话随对话同步`
+    : '游客模式 · 本地对话仅保存在本机，可体验 1 次内置通用对话';
   const destination = resolved.source === 'builtin' ? '内置模型 · YAI 云' : dataDestinationShort(state, state.currentModel);
 
   return (
@@ -64,7 +65,7 @@ export function MeScreen({ controller }: { controller: AppController }) {
             <Text style={styles.planName}>{quotaPlanName(plan)}</Text>
           </View>
           <Button
-            title="升级 Pro"
+            title={plan === 'pro' ? 'Pro 权益' : '升级 Pro'}
             size="sm"
             onPress={() => controller.openSheet({ type: 'upgrade' })}
           />
@@ -72,7 +73,23 @@ export function MeScreen({ controller }: { controller: AppController }) {
         <Text style={styles.planSub}>
           内置额度：{quota ? quotaSummaryLabel(quota) : auth ? '正在同步…' : '登录后查看'} · BYOK 不限量、不扣平台额度
         </Text>
+        {plan === 'pro' && controller.subscription?.active ? (
+          <Text style={styles.planSub}>{entitlementExpiryText(controller.subscription)} · 到期后自动恢复 Free</Text>
+        ) : null}
         {quota ? <ProgressBar percent={percent} tone={quota.state === 'exhausted' ? 'danger' : quota.state === 'low' ? 'amber' : 'primary'} /> : null}
+        {auth ? (
+          <View style={styles.profileActions}>
+            <Button
+              title="恢复购买"
+              variant="secondary"
+              size="sm"
+              loading={controller.subscriptionBusy}
+              disabled={controller.subscriptionBusy}
+              onPress={() => controller.restorePurchases()}
+              style={styles.flex}
+            />
+          </View>
+        ) : null}
         <Text style={styles.planHint}>
           Free {QUOTA_PLANS.free.monthlyPoints} 点/月；Pro {QUOTA_PLANS.pro.monthlyPoints.toLocaleString()} 点/月（¥{QUOTA_PLANS.pro.priceCnyMonthly}/月，年付 ¥{QUOTA_PLANS.pro.priceCnyYearly}）。
         </Text>
@@ -122,7 +139,10 @@ export function MeScreen({ controller }: { controller: AppController }) {
         <Text style={styles.aboutTitle}>YAI-Agent MVP v1.0</Text>
         <Text style={styles.aboutText}>移动优先 · 内置两档模型 + 自带模型直连（BYOK）· 服务端接口：{controller.apiBaseUrl}</Text>
         <Text style={styles.aboutText}>
-          已接入验证码登录、会话 / 消息同步、上传与文档问答、研究产物导出；应用内购买（IAP）与恢复购买待后续接入。
+          已接入验证码登录、游客 1 次内置通用对话、会话 / 消息同步、上传与文档问答、研究产物导出，以及应用内购买（IAP）收据校验、恢复购买与 Pro 额度更新。
+          {controller.iapMode === 'mock'
+            ? ' 当前为模拟购买模式（不产生真实扣费）；真实商店购买待凭据与真机接入。'
+            : ' 真实购买需在真机接入应用商店 SDK。'}
         </Text>
       </Card>
     </Screen>

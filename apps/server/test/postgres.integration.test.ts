@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
-import type { AuthSessionResponse, ChatStreamEvent } from '@yai/shared';
+import { encodeMockIapReceipt, PRO_PRODUCT_IDS, type AuthSessionResponse, type ChatStreamEvent } from '@yai/shared';
 import { buildApp } from '../src/app';
 import { createPool } from '../src/db/pool';
 import { runMigrations } from '../src/db/migrate';
@@ -14,6 +14,8 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { ConversationService } from '../src/modules/conversations/conversation.service';
 import { QuotaService } from '../src/modules/quota/quota.service';
 import { ShareService } from '../src/modules/shares/share.service';
+import { MockIapVerifier } from '../src/modules/subscriptions/mock-iap-provider';
+import { SubscriptionService } from '../src/modules/subscriptions/subscription.service';
 import { deltaText, presignUpload, uploadDocument } from './helpers/test-app';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -103,6 +105,18 @@ function testEnv(databaseUrl: string, overrides: Partial<Env> = {}): Env {
     YAI_CHUNK_SIZE: 800,
     YAI_CHUNK_OVERLAP: 100,
     YAI_PDF_FONT_PATH: '',
+    GUEST_SESSION_TTL_SECONDS: 86_400,
+    GUEST_MAX_PER_IP_PER_HOUR: 20,
+    IAP_MODE: 'mock',
+    IAP_PROVIDER_TIMEOUT_MS: 10_000,
+    IAP_PRODUCT_IDS: 'yai.pro.monthly,yai.pro.yearly',
+    IAP_APPLE_SHARED_SECRET: '',
+    IAP_APPLE_BUNDLE_ID: '',
+    IAP_APPLE_BASE_URL: 'https://buy.itunes.apple.com',
+    IAP_APPLE_SANDBOX_BASE_URL: 'https://sandbox.itunes.apple.com',
+    IAP_GOOGLE_ACCESS_TOKEN: '',
+    IAP_GOOGLE_PACKAGE_NAME: '',
+    IAP_GOOGLE_BASE_URL: 'https://androidpublisher.googleapis.com',
     ...overrides,
   };
 }
@@ -158,7 +172,7 @@ describePostgres('postgres repositories (integration)', () => {
   beforeEach(async () => {
     await pool.query(
       `TRUNCATE TABLE
-         auth_sessions, auth_codes, quota_ledger, document_chunks, attachments, artifacts,
+         auth_sessions, auth_codes, guest_sessions, quota_ledger, document_chunks, attachments, artifacts,
          messages, shares, quota_accounts, subscriptions, sessions, users
        CASCADE`,
     );
@@ -172,7 +186,12 @@ describePostgres('postgres repositories (integration)', () => {
     const again = await runMigrations(pool);
     expect(again.applied).toEqual([]);
     expect(again.skipped).toEqual(
-      expect.arrayContaining(['0001_init.sql', '0002_auth.sql', '0003_documents_research.sql']),
+      expect.arrayContaining([
+        '0001_init.sql',
+        '0002_auth.sql',
+        '0003_documents_research.sql',
+        '0004_iap_account.sql',
+      ]),
     );
   });
 
@@ -252,6 +271,11 @@ describePostgres('postgres repositories (integration)', () => {
     const record = await repositories.shares.findByToken(snapshot.token);
     expect(record?.userId).toBe('u-pg-share');
     expect(record?.revokedAt).toBeNull();
+    const listedActive = await reloaded.list('u-pg-share');
+    expect(listedActive).toEqual([
+      expect.objectContaining({ token: snapshot.token, status: 'active', revokedAt: null }),
+    ]);
+    expect(await reloaded.list('u-pg-other')).toEqual([]);
 
     // 非创建者不能撤销（403）；不存在 404
     await expect(reloaded.revoke(snapshot.token, { userId: 'u-pg-other' })).rejects.toMatchObject({
@@ -262,6 +286,7 @@ describePostgres('postgres repositories (integration)', () => {
 
     await reloaded.revoke(snapshot.token, { userId: 'u-pg-share' });
     await expect(reloaded.get(snapshot.token)).rejects.toMatchObject({ code: 'SHARE_REVOKED', statusCode: 410 });
+    expect((await reloaded.list('u-pg-share'))[0]).toMatchObject({ status: 'revoked' });
     await expect(reloaded.revoke('missing-token', { userId: 'u-pg-share' })).rejects.toMatchObject({
       code: 'SHARE_NOT_FOUND',
       statusCode: 404,
@@ -817,5 +842,129 @@ describePostgres('postgres repositories (integration)', () => {
     });
     const messages = await repositories.messages.listBySession('s-pg-conv');
     expect(messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+  });
+
+  it('persists guest sessions with atomic one-chat consumption and creates no account assets', async () => {
+    const env = testEnv(url);
+    const app = await buildApp({ env, logger: false });
+    const issued = await app.inject({ method: 'POST', url: '/api/v1/auth/guest', payload: {} });
+    expect(issued.statusCode).toBe(200);
+    const guest = issued.json() as { guestToken: string; remainingChats: number };
+    expect(guest.remainingChats).toBe(1);
+
+    const payload = {
+      agentId: 'general',
+      modelId: 'builtin-fast',
+      messages: [{ role: 'user', content: '游客持久化体验' }],
+    };
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers: bearer(guest.guestToken),
+      payload,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(parseSse(first.body).at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' });
+
+    const exhausted = await app.inject({
+      method: 'POST',
+      url: '/api/v1/chat/stream',
+      headers: bearer(guest.guestToken),
+      payload,
+    });
+    expect(exhausted.statusCode).toBe(401);
+    expect(exhausted.json().error.code).toBe('GUEST_CHAT_EXHAUSTED');
+
+    const sessionRows = await pool.query<{ remaining_chats: number }>('SELECT remaining_chats FROM guest_sessions');
+    expect(sessionRows.rows).toHaveLength(1);
+    expect(Number(sessionRows.rows[0]?.remaining_chats)).toBe(0);
+    const userRows = await pool.query<{ count: string }>('SELECT count(*)::text AS count FROM users');
+    expect(Number(userRows.rows[0]?.count)).toBe(0);
+    const savedSessions = await pool.query('SELECT id FROM sessions');
+    expect(savedSessions.rows).toHaveLength(0);
+    await app.close();
+
+    // 仓储层并发消耗：只有一个请求能成功扣减
+    const created = await repositories.guest.create({
+      tokenHash: 'pg-guest-race-hash',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const results = await Promise.all([
+      repositories.guest.consumeChat(created.id, new Date()),
+      repositories.guest.consumeChat(created.id, new Date()),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('persists Pro entitlement / quota updates idempotently and downgrades after expiry through Postgres', async () => {
+    let current = new Date('2026-12-25T08:00:00.000Z');
+    const quota = new QuotaService({
+      repository: repositories.quota,
+      freeMonthly: 100,
+      proMonthly: 1200,
+      now: () => current,
+    });
+    const productIds = [PRO_PRODUCT_IDS.monthly, PRO_PRODUCT_IDS.yearly];
+    const service = new SubscriptionService({
+      subscriptions: repositories.subscriptions,
+      users: repositories.users,
+      quota,
+      providers: {
+        apple: new MockIapVerifier({ provider: 'apple', productIds }),
+        google: new MockIapVerifier({ provider: 'google', productIds }),
+      },
+      now: () => current,
+    });
+    const userId = 'u-pg-iap';
+    await quota.charge(userId, 7);
+    const receipt = encodeMockIapReceipt({
+      productId: PRO_PRODUCT_IDS.yearly,
+      originalTransactionId: 'pg-iap-orig-1',
+      transactionId: 'pg-iap-tx-1',
+      expiresAt: '2026-12-25T09:00:00.000Z',
+    });
+
+    const verified = await service.verify(userId, { provider: 'apple', receipt });
+    expect(verified.entitlement).toMatchObject({
+      plan: 'pro',
+      active: true,
+      provider: 'apple',
+      originalTransactionId: 'pg-iap-orig-1',
+    });
+    expect(verified.quota).toMatchObject({ plan: 'pro', total: 1200, used: 7, remaining: 1193 });
+    expect((await repositories.users.findById(userId))?.plan).toBe('pro');
+
+    // 幂等重复校验（重新加载仓储实例模拟新进程）
+    const reloaded = new SubscriptionService({
+      subscriptions: createPostgresRepositories(pool).subscriptions,
+      users: createPostgresRepositories(pool).users,
+      quota,
+      providers: {
+        apple: new MockIapVerifier({ provider: 'apple', productIds }),
+        google: new MockIapVerifier({ provider: 'google', productIds }),
+      },
+      now: () => current,
+    });
+    const repeated = await reloaded.verify(userId, { provider: 'apple', receipt });
+    expect(repeated.quota).toMatchObject({ plan: 'pro', total: 1200, used: 7, remaining: 1193 });
+    const afterRepeated = await repositories.quota.listLedger(userId);
+    expect(afterRepeated.filter((entry) => entry.reason === 'adjust')).toHaveLength(1);
+    expect(afterRepeated.filter((entry) => entry.reason === 'charge')).toHaveLength(1);
+
+    // 同一交易换绑其他账号 409
+    await repositories.users.ensure('u-pg-iap-other');
+    await expect(
+      reloaded.restore('u-pg-iap-other', { provider: 'apple', receipt }),
+    ).rejects.toMatchObject({ code: 'SUBSCRIPTION_OWNERSHIP_CONFLICT', statusCode: 409 });
+
+    // 到期后自动降级，保留当月已用点数
+    current = new Date('2026-12-25T09:00:01.000Z');
+    const status = await reloaded.getStatus(userId);
+    expect(status.entitlement).toMatchObject({ plan: 'free', active: false });
+    expect(status.subscriptions[0]?.status).toBe('expired');
+    expect(status.quota).toMatchObject({ plan: 'free', total: 100, used: 7, remaining: 93 });
+    expect((await repositories.users.findById(userId))?.plan).toBe('free');
+    const adjusts = (await repositories.quota.listLedger(userId)).filter((entry) => entry.reason === 'adjust');
+    expect(adjusts.map((entry) => entry.meta?.plan).sort()).toEqual(['free', 'pro']);
   });
 });

@@ -96,7 +96,7 @@ export function LoginScreen({ controller }: { controller: AppController }) {
           </Pressable>
         </View>
         <Text style={styles.subtitle}>
-          使用手机号或邮箱验证码登录。保存与同步历史、切换自有模型、上传文件与购买前需要登录；自有模型密钥始终只保存在本机。
+          使用手机号或邮箱验证码登录。游客可先体验 1 次内置通用对话；保存与同步历史、使用研究 / 文档助手、自有模型、上传文件与购买 Pro 需登录；自有模型密钥始终只保存在本机。
         </Text>
         {controller.login?.reason ? (
           <View style={styles.reasonBox}>
@@ -189,7 +189,7 @@ export function LoginScreen({ controller }: { controller: AppController }) {
         <View style={styles.noteBox}>
           <Text style={styles.noteTitle}>游客说明</Text>
           <Text style={styles.noteText}>
-            · 未登录可以浏览启动页、配置说明与本地设置；发送内置模型对话、上传文件与同步会话前需要验证码登录。
+            · 未登录可以体验 1 次内置通用对话并浏览启动 / 模型 / 我的；研究 / 文档助手、上传文件、保存同步历史、自有模型与购买 Pro 前需要验证码登录。
           </Text>
           <Text style={styles.noteText}>· 登录后会话文本同步到账号用于历史；密钥、请求头与原始 Key 永不进入同步。</Text>
           <Text style={styles.noteText}>· BYOK 永久免费；退出登录或删除全部本地数据会清除本机会话令牌。</Text>

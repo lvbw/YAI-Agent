@@ -12,6 +12,7 @@ import {
 import {
   AGENTS,
   BUILTIN_MODELS,
+  PRO_PRODUCT_IDS,
   QUOTA_PLANS,
   getAgent,
   getProviderPreset,
@@ -20,6 +21,7 @@ import {
 } from '@yai/shared';
 import type { AppController } from '../hooks/useAppController';
 import { formatRelativeTime } from '../core/format';
+import { entitlementExpiryText } from '../core/iap';
 import { formatEstimate, quotaPlanName } from '../core/quota';
 import { colors, radius, spacing } from '../theme';
 import { Badge, Button, Card, EmptyHint, Sheet } from './ui';
@@ -130,6 +132,12 @@ export function AgentPickerSheet({ controller }: { controller: AppController }) 
 export function UpgradeSheet({ controller }: { controller: AppController }) {
   const visible = controller.sheet?.type === 'upgrade';
   const pro = QUOTA_PLANS.pro;
+  const plan = controller.state.quota?.plan ?? controller.auth?.user.plan ?? 'free';
+  const isPro = plan === 'pro';
+  const entitlement = controller.subscription;
+  const expiryText = entitlementExpiryText(entitlement);
+  const busy = controller.subscriptionBusy;
+  const mockMode = controller.iapMode === 'mock';
   const features = [
     `${pro.monthlyPoints.toLocaleString()} 额度 / 月（Free ${QUOTA_PLANS.free.monthlyPoints} 点）`,
     '会话云同步与长任务运行',
@@ -137,41 +145,81 @@ export function UpgradeSheet({ controller }: { controller: AppController }) {
     'BYOK 永远免费，不占用平台额度',
   ];
   return (
-    <Sheet visible={visible} title="升级 Pro" onClose={controller.closeSheet}>
+    <Sheet visible={visible} title={isPro ? 'YAI Pro' : '升级 Pro'} onClose={controller.closeSheet}>
       <Card>
         <Badge label="YAI PRO" tone="amber" />
-        <Text style={styles.price}>
-          ¥{pro.priceCnyMonthly} <Text style={styles.priceSub}>/ 月 · 年付 ¥{pro.priceCnyYearly}</Text>
+        {isPro ? (
+          <Text style={styles.price}>
+            Pro 已生效{expiryText ? <Text style={styles.priceSub}> · {expiryText}</Text> : null}
+          </Text>
+        ) : (
+          <Text style={styles.price}>
+            ¥{pro.priceCnyMonthly} <Text style={styles.priceSub}>/ 月 · 年付 ¥{pro.priceCnyYearly}</Text>
+          </Text>
+        )}
+        <Text style={styles.optionSub}>
+          {isPro
+            ? `当前已享受 ${pro.monthlyPoints.toLocaleString()} 点 / 月；到期后自动恢复 Free 额度。`
+            : '更高内置额度；自有模型（BYOK）始终免费。'}
         </Text>
-        <Text style={styles.optionSub}>更高内置额度；自有模型（BYOK）始终免费。</Text>
         {features.map((feature) => (
           <Text key={feature} style={styles.feature}>
             ✓ {feature}
           </Text>
         ))}
       </Card>
-      <View style={styles.actionRow}>
-        {controller.auth ? (
-          <Button
-            title="应用内购买待接入"
-            onPress={() => controller.showToast('IAP 收据校验与恢复购买在 Phase 2 后续接入', 'warn')}
-            style={styles.flex}
-          />
-        ) : (
+
+      {controller.auth ? (
+        <>
+          <View style={styles.actionRow}>
+            <Button
+              title={mockMode ? '模拟购买 · 月付' : `升级 Pro · 月付 ¥${pro.priceCnyMonthly}`}
+              loading={busy}
+              disabled={busy}
+              onPress={() => controller.purchasePro(PRO_PRODUCT_IDS.monthly)}
+              style={styles.flex}
+            />
+            <Button
+              title={mockMode ? '模拟购买 · 年付' : `升级 Pro · 年付 ¥${pro.priceCnyYearly}`}
+              variant="secondary"
+              loading={busy}
+              disabled={busy}
+              onPress={() => controller.purchasePro(PRO_PRODUCT_IDS.yearly)}
+              style={styles.flex}
+            />
+          </View>
+          <View style={styles.actionRow}>
+            <Button
+              title="恢复购买"
+              variant="secondary"
+              size="sm"
+              loading={busy}
+              disabled={busy}
+              onPress={() => controller.restorePurchases()}
+              style={styles.flex}
+            />
+            <Button title="暂不升级" variant="ghost" size="sm" onPress={controller.closeSheet} style={styles.flex} />
+          </View>
+        </>
+      ) : (
+        <View style={styles.actionRow}>
           <Button
             title="登录后升级 Pro"
             onPress={() => {
               controller.closeSheet();
-              controller.openLogin('登录后升级 Pro');
+              controller.openLogin('登录后升级 Pro（应用内购买，权益与额度同步到账号）');
             }}
             style={styles.flex}
           />
-        )}
-        <Button title="暂不升级" variant="secondary" onPress={controller.closeSheet} style={styles.flex} />
-      </View>
+          <Button title="暂不升级" variant="secondary" onPress={controller.closeSheet} style={styles.flex} />
+        </View>
+      )}
+
       <View style={styles.noteBox}>
         <Text style={styles.noteText}>
-          当前版本尚未接入应用商店 IAP 收据校验、恢复购买与 Pro 权益更新；不会产生任何扣费。正式版按应用商店订阅规则计费。
+          {mockMode
+            ? '当前为本地模拟购买模式（mock_iap 凭据 + 服务端 mock 收据校验），不会产生真实扣费；可验证收据校验、幂等、恢复购买与 Pro 额度更新。真实 App Store / Google Play 购买需真机与商店商品配置后接入。'
+            : '真实应用内购买需在真机接入应用商店 SDK 并配置商品；当前构建仅预留调用入口，不会产生扣费。'}
         </Text>
       </View>
     </Sheet>

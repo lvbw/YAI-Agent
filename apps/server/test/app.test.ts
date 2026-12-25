@@ -72,6 +72,18 @@ function testEnv(overrides: Partial<Env> = {}): Env {
     YAI_CHUNK_SIZE: 800,
     YAI_CHUNK_OVERLAP: 100,
     YAI_PDF_FONT_PATH: '',
+    GUEST_SESSION_TTL_SECONDS: 86_400,
+    GUEST_MAX_PER_IP_PER_HOUR: 20,
+    IAP_MODE: 'mock',
+    IAP_PROVIDER_TIMEOUT_MS: 10_000,
+    IAP_PRODUCT_IDS: 'yai.pro.monthly,yai.pro.yearly',
+    IAP_APPLE_SHARED_SECRET: '',
+    IAP_APPLE_BUNDLE_ID: '',
+    IAP_APPLE_BASE_URL: 'https://buy.itunes.apple.com',
+    IAP_APPLE_SANDBOX_BASE_URL: 'https://sandbox.itunes.apple.com',
+    IAP_GOOGLE_ACCESS_TOKEN: '',
+    IAP_GOOGLE_PACKAGE_NAME: '',
+    IAP_GOOGLE_BASE_URL: 'https://androidpublisher.googleapis.com',
     ...overrides,
   };
 }

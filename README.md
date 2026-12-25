@@ -7,7 +7,7 @@
 - **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
 - **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
 
-> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线、移动端完整页面与交互**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端已补齐启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的 6 页面 + 浮层，覆盖验证码登录、会话切换、Key 保存与删除、额度浮层、文档上传与引用定位、研究产物导出、数据导出与删除（详见 [移动端实现说明](docs/MOBILE-APP.md)；未在真机 / 模拟器运行，原生 Keychain、文件选择与分享待设备验收）；IAP 与游客额度限制仍待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md) 与 [ADR-0002](docs/ADR-0002-research-document-pipeline.md)。
+> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 已落地 Postgres 数据层、验证码认证与分享归属鉴权、内置模型真实上游网关、研究与文档真实管线、移动端完整页面与交互、IAP 与账号能力**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块、订阅、游客会话等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；`YAI_MODEL_MODE=upstream` 已接入 OpenAI 兼容的 YAI 云 / 合规 API 网关（含超时 / 重试 / 错误映射 / SSE 流式解析，已用本地 mock upstream 验证，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；研究助手已接入真实检索管线（≥5 来源校验、注入防护、引用可追溯、产物 MD / PDF 导出），文档助手已接入上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答（mock provider 零外部依赖可跑，真实搜索 / embedding 凭据待环境提供）；移动端已补齐启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的 6 页面 + 浮层，覆盖验证码登录、游客 1 次内置通用对话、会话切换、Key 保存与删除、额度浮层、文档上传与引用定位、研究产物导出、数据导出与删除、IAP 模拟购买 / 恢复购买与 Pro 有效期（详见 [移动端实现说明](docs/MOBILE-APP.md)；未在真机 / 模拟器运行，原生 Keychain、文件选择、分享与真实商店购买待设备验收）；第 5 项账号能力已实现订阅 / IAP 收据校验（Apple `verifyReceipt` / Google `subscriptionsv2` / 本地 mock 可插拔 provider）、恢复购买、Pro 权益与额度幂等更新 / 到期降级、游客 1 次内置通用对话、会话云同步 CRUD / 消息、我的分享列表与额度流水；真实商店凭据 / 沙箱与真机结算待后续。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md) 与 [ADR-0002](docs/ADR-0002-research-document-pipeline.md)。
 
 ## 快速开始
 
@@ -45,7 +45,7 @@ pnpm dev:mobile
 验证与构建：
 
 ```bash
-pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（含移动端 36 个单测）
+pnpm check          # 全仓 TypeScript 类型检查 + 单元测试（含移动端 42 个单测）
 pnpm build          # 服务端 tsup + Web next build
 pnpm --filter @yai/mobile test        # 移动端核心逻辑 + API 客户端单测（vitest）
 cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export  # 可选：仅验证 Metro 打包
@@ -57,6 +57,8 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS；`AUTH_CODE_SECRET` 用于验证码 HMAC 摘要与上传预签名（生产环境必填）。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`（缺失 / 空白会在启动时直接报错；`YAI_CLOUD_BASE_URL` 非本地必须 `https://`，生产环境一律 `https://`，非生产本地 mock upstream 可用 `http://127.0.0.1` / `http://localhost`）。上游超时与重试由 `YAI_UPSTREAM_TIMEOUT_MS`（默认 15000）、`YAI_UPSTREAM_STREAM_IDLE_TIMEOUT_MS`（默认 60000）、`YAI_UPSTREAM_MAX_RETRIES`（默认 2）、`YAI_UPSTREAM_RETRY_BASE_DELAY_MS`（默认 300）、`YAI_UPSTREAM_RETRY_MAX_DELAY_MS`（默认 5000）控制；仅在首个 delta 输出前对网络错误 / 首包超时 / 408 / 429 / 5xx 重试并遵守 `Retry-After`，失败统一映射为 SSE `UPSTREAM_ERROR`（502，0 扣费），不记录上游响应体。开发 / 测试环境 `/api/v1/auth/code` 响应包含 `devCode` 便于联调，生产环境不返回验证码。
 
 研究与文档管线默认 `YAI_SEARCH_MODE=mock`、`YAI_EMBEDDING_MODE=mock`，无需任何外部凭据即可跑通检索 / 上传 / 解析 / 分块 / pgvector 检索 / 引用校验 / MD+PDF 导出；切真实外部依赖时配置 `YAI_SEARCH_MODE=tavily|searxng`（`YAI_SEARCH_BASE_URL` / `YAI_SEARCH_API_KEY`）与 `YAI_EMBEDDING_MODE=openai-compatible`（`YAI_EMBEDDING_BASE_URL` / `YAI_EMBEDDING_API_KEY` / `YAI_EMBEDDING_MODEL` / `YAI_EMBEDDING_DIMENSIONS`）。附件与产物默认写入本地磁盘 `YAI_STORAGE_DIR`（留空为 `<cwd>/data/storage`，已加入 `.gitignore`；S3 兼容驱动待凭据接入）；PDF 中文字体自动探测系统 Noto Sans CJK / 文泉驿，也可用 `YAI_PDF_FONT_PATH` 指定。`YAI_ALLOW_PRIVATE_FETCH=true` 仅用于本地联调，生产环境禁止。
+
+IAP 默认 `IAP_MODE=mock`（零外部依赖，接受 `mock_iap:` 开头的模拟收据 / `purchaseToken`，本地可验证校验、幂等、恢复购买与 Pro 额度更新）；切真实商店时设 `IAP_MODE=live` 并配置 `IAP_APPLE_SHARED_SECRET`（及可选 `IAP_APPLE_BUNDLE_ID` / 端点）、`IAP_GOOGLE_ACCESS_TOKEN`、`IAP_GOOGLE_PACKAGE_NAME` 与 `IAP_PRODUCT_IDS`（默认 `yai.pro.monthly,yai.pro.yearly`），缺失凭据或非本地 HTTP 端点会在启动时报错。游客体验默认 1 次内置通用对话（`GUEST_SESSION_TTL_SECONDS` / `GUEST_MAX_PER_IP_PER_HOUR`），令牌存 Keychain / Keystore 且不建账号资产。移动端 `EXPO_PUBLIC_IAP_MODE=mock` 为本地模拟购买（不产生真实扣费）；真实商店凭据、沙箱与真机结算待后续验证。
 
 容器镜像（构建上下文均为仓库根目录）：
 
@@ -77,9 +79,11 @@ CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 执行 `pnpm install
 apps/
   mobile/    Expo（iOS / Android）：启动 / 登录 / 对话 / 智能体 / 模型 / 配置 / 我的；安全存储、BYOK 直连、会话与导出
   server/    Fastify：内置模型 SSE 对话、额度、智能体运行时、只读分享、Postgres 仓储
-    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql、0003_documents_research.sql）
+    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql、0003_documents_research.sql、0004_iap_account.sql）
     src/db/       连接池、迁移执行器、仓储接口与 Postgres 实现
     src/modules/auth/       验证码登录、会话令牌、刷新 / 登出与防刷限流
+    src/modules/guest/      游客体验会话（1 次内置通用对话、原子扣减与 IP 限流）
+    src/modules/subscriptions/  IAP 收据校验（mock / Apple verifyReceipt / Google subscriptionsv2）、恢复购买、Pro 权益与额度同步
     src/modules/models/     内置模型网关（mock 与真实上游 OpenAI 兼容 SSE、超时 / 重试 / 错误映射）
     src/modules/research/   研究检索（mock / Tavily / SearXNG）、安全抓取、来源校验与注入防护
     src/modules/documents/  上传 presign / 解析（PDF·Word·TXT）/ 分块 / embedding / pgvector 检索
@@ -110,14 +114,17 @@ docs/
 | GET | `/api/v1/models/builtin` | 内置两档模型 |
 | GET | `/api/v1/agents` | 通用 / 研究 / 文档 + P1 写作（禁用态） |
 | POST | `/api/v1/auth/code`、`/api/v1/auth/verify`、`/api/v1/auth/refresh`、`/api/v1/auth/logout` | 手机号 / 邮箱验证码登录、令牌轮换与登出（非生产返回 `devCode`） |
-| GET | `/api/v1/quota` | 当前登录用户额度（`Authorization: Bearer`；Postgres 账户与账本） |
-| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（需登录；含步骤 / 来源 / 产物 / 用量事件；持久化会话与消息；研究 / 文档执行真实管线） |
-| POST / GET / DELETE | `/api/v1/shares`、`/api/v1/shares/:token` | 创建（需登录）/ 公开读取 / 撤销（需登录且仅创建者，非本人 403）只读分享 |
+| POST | `/api/v1/auth/guest` | 领取游客体验令牌（1 次内置通用对话；不建账号资产） |
+| GET | `/api/v1/quota`、`/api/v1/quota/ledger` | 当前登录用户额度（读取前同步到期订阅）与额度流水 |
+| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（登录令牌或游客令牌；含步骤 / 来源 / 产物 / 用量事件；登录用户持久化会话与消息，游客仅 `general` 1 次 0 扣费；研究 / 文档执行真实管线） |
+| POST / GET / DELETE | `/api/v1/shares`、`/api/v1/shares/:token` | 创建 / 我的分享列表 / 公开读取 / 撤销（创建与撤销需登录且仅创建者，非本人 403）只读分享 |
+| GET / POST / PATCH / DELETE | `/api/v1/sessions`、`/api/v1/sessions/:id`、`/api/v1/sessions/:id/messages` | 会话云同步（需登录且仅本人；列表 / 创建 / 改名 / 删除 / 拉取消息） |
+| POST / GET | `/api/v1/subscriptions/verify`、`/restore`、`/api/v1/subscriptions` | IAP 收据校验（Apple / Google / mock）、恢复购买、Pro 权益与额度更新、订阅状态 |
 | POST / PUT / POST | `/api/v1/uploads/presign`、`/api/v1/uploads/:id/content`、`/api/v1/uploads/:id/complete` | 附件上传（PDF / Word / TXT ≤20MB；预签名直传 → 解析分块索引） |
 | GET | `/api/v1/documents`、`/api/v1/documents/:id` | 文档助手文件范围与真实分块（需登录且仅本人） |
 | POST | `/api/v1/artifacts/:id/export?format=md\|pdf` | 产物导出（需登录且仅本人；Markdown / PDF 同源，完成后才可导出） |
 
-数据层：`apps/server/migrations/0001_init.sql`、`0002_auth.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证：`Authorization: Bearer <accessToken>` 会话令牌（验证码默认 5 分钟有效，access 默认 2 小时，refresh 默认 30 天）；未登录返回 401，无权限返回 403，验证码 / 登录限流返回 429。防刷限流当前为进程内实现（多实例部署前需切换 Redis），短信 / 邮件发送供应商与游客额度待接入。
+数据层：`apps/server/migrations/0001_init.sql`、`0002_auth.sql`、`0003_documents_research.sql`、`0004_iap_account.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证：`Authorization: Bearer <accessToken>` 会话令牌（验证码默认 5 分钟有效，access 默认 2 小时，refresh 默认 30 天）；游客使用 `gst_` 前缀游客令牌仅可访问 1 次内置通用对话；未登录返回 401，游客次数用尽返回 401 `GUEST_CHAT_EXHAUSTED`，无权限返回 403，验证码 / 登录限流返回 429。IAP 收据校验默认 mock 模式可用，真实商店凭据 / 沙箱与移动端真实 IAP SDK 待后续接入。防刷限流当前为进程内实现（多实例部署前需切换 Redis），短信 / 邮件发送供应商待接入。
 
 接口细节、SSE 事件与错误码见 [docs/IMPLEMENTATION-BOUNDARIES.md](docs/IMPLEMENTATION-BOUNDARIES.md)。
 

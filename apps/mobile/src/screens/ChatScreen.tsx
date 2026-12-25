@@ -109,7 +109,13 @@ export function ChatScreen({ controller }: { controller: AppController }) {
         <Text style={styles.contextText} numberOfLines={2}>
           {destination}
           {resolved.source === 'builtin' && builtinEstimate
-            ? ` · 约 ${builtinEstimate.min}–${builtinEstimate.max} 点/次${controller.auth ? ` · 剩余 ${percent}%` : ' · 登录后查看额度'}`
+            ? ` · 约 ${builtinEstimate.min}–${builtinEstimate.max} 点/次${
+                controller.auth
+                  ? ` · 剩余 ${percent}%`
+                  : controller.guestSession && controller.guestSession.remainingChats <= 0
+                    ? ' · 游客体验已用完（登录继续）'
+                    : ' · 游客可体验 1 次通用对话'
+              }`
             : ' · 仅文本对话'}
         </Text>
         {(agentId === 'research' || agentId === 'document') && resolved.source !== 'builtin' ? (

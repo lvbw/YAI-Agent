@@ -49,12 +49,16 @@ export class ApiError extends Error {
     let actions: ErrorAction[] | undefined;
     let details: unknown;
     let retryAfterSeconds: number | undefined;
+    let hasServerCode = false;
 
     if (body && typeof body === 'object') {
       const envelope = (body as { error?: unknown }).error;
       if (envelope && typeof envelope === 'object') {
         const record = envelope as Record<string, unknown>;
-        if (typeof record.code === 'string' && record.code) code = record.code;
+        if (typeof record.code === 'string' && record.code) {
+          code = record.code;
+          hasServerCode = true;
+        }
         if (typeof record.message === 'string' && record.message) message = record.message;
         if (Array.isArray(record.actions)) {
           const parsed: ErrorAction[] = [];
@@ -76,7 +80,7 @@ export class ApiError extends Error {
       const parsed = Number(retryAfterHeader);
       if (Number.isFinite(parsed)) retryAfterSeconds = parsed;
     }
-    if (status === 401) {
+    if (status === 401 && !hasServerCode) {
       code = ERROR_CODES.UNAUTHORIZED;
     }
 

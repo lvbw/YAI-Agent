@@ -37,3 +37,17 @@ export interface CreateShareResponse {
   url: string;
   createdAt: string;
 }
+
+export type ShareListItemStatus = 'active' | 'revoked' | 'expired';
+
+export interface ShareListResponse {
+  shares: Array<{
+    token: string;
+    url: string;
+    title: string;
+    status: ShareListItemStatus;
+    createdAt: string;
+    revokedAt: string | null;
+    expiresAt: string | null;
+  }>;
+}
