@@ -66,6 +66,11 @@
 | POST | `/api/v1/shares` | Bearer | `CreateShareRequest`（strict 白名单） | 201 `{ token, url, createdAt }`；401 | 快照不含 Key；token 256-bit；归属当前登录用户 |
 | GET | `/api/v1/shares/:token` | 无（公开只读） | — | `ShareSnapshot`；404 / 410 | 410 = 已撤销 / 失效 |
 | DELETE | `/api/v1/shares/:token` | Bearer + 归属 | — | 204；401 / 403 / 404 | 仅创建者可撤销；非本人 403；不存在 404；重复撤销幂等 |
+| POST | `/api/v1/uploads/presign` | Bearer | `UploadPresignRequest`（strict：`name, mime, sizeBytes, sessionId?`） | `UploadPresignResponse`；400 / 413 / 415 | 校验 PDF / Word（.doc、.docx）/ TXT 与 ≤20MB 后创建附件（`indexing`），返回限时预签名 PUT URL |
+| PUT | `/api/v1/uploads/:id/content?expires=&signature=` | 预签名签名（HMAC，默认 15 分钟） | 原始文件字节（`content-type` 与预签名一致） | `{ ok, attachmentId, sizeBytes }`；400 / 403 / 413 | 直传内容；大小 / 类型需与预签名一致；签名无效或过期 403 |
+| POST | `/api/v1/uploads/:id/complete` | Bearer + 归属 | — | `UploadCompleteResponse`（`document.status=ready`）；409 / 422 | 解析 → 分页 / 段落分块 → embedding → 写入 `document_chunks`；失败置 `failed` 并记录原因（422 `INDEXING_FAILED`，可重试） |
+| GET | `/api/v1/documents`、`/api/v1/documents/:id` | Bearer + 归属 | `?sessionId=`（列表可选） | `DocumentListResponse` / `DocumentDetailResponse` | 文档助手文件范围与真实分块（不含 embedding）；非本人 404 |
+| POST | `/api/v1/artifacts/:id/export?format=md\|pdf` | Bearer + 归属 | — | 文件字节（`text/markdown` / `application/pdf`）；400 / 401 / 403 / 404 / 409 | 产物完成后才可导出；MD 与 PDF 同源；非本人 403；无内容 409 |
 
 > **数据层现状（Phase 2 第 1 步已完成 Postgres 部分，2026-12-25）**：额度、额度账本、分享、会话、消息、产物、附件、文档块、用户与订阅均已落 Postgres（建表脚本 `apps/server/migrations/0001_init.sql`，仓储接口 `apps/server/src/db/repositories/types.ts`，实现 `apps/server/src/db/repositories/postgres/*`）。
 > - 服务端启动时未注入仓储则按 `DATABASE_URL` 创建连接池；缺少 `DATABASE_URL` 会直接报错。迁移命令：`pnpm db:migrate`。
@@ -87,9 +92,6 @@
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET/POST/PATCH/DELETE | `/api/v1/sessions`、`/sessions/:id`、`/sessions/:id/messages` | 会话云同步；每智能体独立会话；消息含模型标签、步骤、来源、产物、用量 |
-| POST | `/api/v1/uploads/presign`、`/uploads/:id/complete` | 附件上传（PDF / Word / TXT ≤20MB）；状态 `indexing / ready / failed` |
-| GET | `/api/v1/documents`、`/documents/:id` | 文档助手文件范围（当前文件 + 会话附件） |
-| POST | `/api/v1/artifacts/:id/export?format=md\|pdf` | 产物导出；完成后才可导出 |
 | GET | `/api/v1/shares` | 我创建的分享列表（管理 / 撤销） |
 | POST | `/api/v1/subscriptions/verify`、`/restore` | IAP 收据校验、恢复购买、Pro 权益与额度更新 |
 | GET | `/api/v1/quota/ledger` | 额度流水（预估 / 实扣 / 停止 / 失败） |
@@ -149,8 +151,18 @@
 - **错误映射**：上游失败统一映射 502 `UPSTREAM_ERROR`（流开始前以 SSE `error` 事件表达）；网络错误 / 首包或流空闲超时 / 408 / 429 / 5xx 的 `retryable = true`，400 / 401 / 403 / 404 / 422 / 非流式与无法解析响应为 `false`；不记录也不返回上游响应体；错误事件动作 `retry` / `use_own_model`；失败 0 扣。
 - **超时与重试**：仅对首包前网络错误 / 响应头超时 / 408 / 429 / 5xx，以及**尚未输出任何 delta** 时的流中断做指数退避重试，遵守 `Retry-After`（上限 `YAI_UPSTREAM_RETRY_MAX_DELAY_MS`）；一旦向客户端输出过 delta 不再自动重试，避免重复内容；客户端 abort 立即中止且不重试。
 - **额度**：有 usage 时 `max(1, ceil((inputTokens + outputTokens) / 1000 × 档位费率))`；无 usage 时按 1 点结算；客户端停止沿用 2.4 停止语义（已输出 delta 按 1 点，无输出 0 扣）。
-- **范围**：`general` 已接入；`research` / `document` 在 `upstream` 模式仍返回 `AGENT_NOT_IMPLEMENTED`，真实检索 / 文档管线按第 8 节第 3 项推进。
+- **范围**：`general` 已接入；`research` / `document` 已接入真实检索 / 文档管线（见 2.4.2），`upstream` 模式下由内置模型执行并做引用校验，真实 `YAI_CLOUD_*` 凭据联调待环境提供。
 - 重新生成不重复插入用户消息（请求携带 `regenerateOf`，客户端复用原用户消息）。
+
+### 2.4.2 研究与文档真实管线（Phase 2 第 3 项，2026-12-25）
+
+实现见 `apps/server/src/modules/research/*`、`apps/server/src/modules/documents/*`、`apps/server/src/modules/artifacts/*`、`apps/server/src/storage/*`，决策记录见 [ADR-0002](./ADR-0002-research-document-pipeline.md)。
+
+- **可插拔外部依赖（默认 mock，零外部依赖可跑）**：`YAI_SEARCH_MODE=mock|tavily|searxng`（抓取对应 `mock` 语料 / `http` 安全抓取）；`YAI_EMBEDDING_MODE=mock|openai-compatible`（本地确定性哈希向量 / `POST {base}/embeddings`，维度默认 384，须与已存分块一致）。真实搜索 / embedding 凭据未到位时，协议与链路用本地 HTTP 替身验证；真实厂商兼容性待凭据到位后验证。
+- **研究助手**：步骤 `plan → search → verify → write` 可见。拆解问题生成查询 → 搜索 → 来源校验（仅 http(s)、拒绝内嵌凭证与私有 / 本机地址；HTTP 抓取 DNS 校验 + 手动重定向逐跳校验 + 超时 / 大小 / 跳数上限）→ 按句清洗中英文提示注入片段 → 有效来源 ≥5（默认 5–8）→ 交叉核对 → 生成报告。`Source[]` 含标题 / 域名 / 关键信息 / 真实 URL；正文 `[n]` 引用必须落在真实来源范围，越界编号移除，正文无有效引用时补证据摘录，权威来源列表由服务端重建。来源不足返回 `INSUFFICIENT_SOURCES`、检索失败返回 `SEARCH_FAILED`：明确报错、不产出报告 / 产物、0 扣费、不声称「已核实」。产物 `artifacts.content` + 对象存储落库，可导出 MD / PDF（PDF 与 Markdown 同源，中文字体自动探测 / `YAI_PDF_FONT_PATH`）；停止时清理未完成产物。
+- **文档助手**：上传 presign（strict 参数；格式 PDF / Word / TXT 与 ≤20MB 在提问前拦截）→ 预签名直传 → `complete` 解析（PDF 逐页真实页码；DOCX 按段落；DOC 正文段落；TXT 段落）→ 分块 800 / 重叠 100（不跨页 / 段落，`ordinal` 保留顺序）→ embedding → `document_chunks`（pgvector 余弦距离，`top_k=5`，距离上限 `0=auto`：mock 0.92 / 外部 0.45）→ 回答与 `sources` 只来自真实命中分块（`Source.id` 为分块 ID，PDF 带真实 `page`，其余真实 `paragraph`，`quote` 为分块原文精确子串，`attachmentId` 用于定位原文；清洗注入片段）。无命中明确拒答（`finishReason=refused`、无 `sources`、仍记录消耗：mock 4 点 / upstream 1 点）；文件范围 = 请求 `attachmentIds`（校验归属，否则 404）或「当前会话附件 + 已加载的未绑定会话附件」；无文件引导添加；索引失败置 `failed` 并记录原因（`DOCUMENT_NOT_READY`，可重试 `complete` 或换文件）。
+- **上游模式**：研究 / 文档任务由内置模型执行（`YAI_MODEL_MODE=upstream`）；模型输出先缓冲并清理越界引用 / 补齐无引用回答，再流式回放，保证引用可追溯。真实 `YAI_CLOUD_*` 凭据下的研究 / 文档生成质量仍待联调（当前用注入 `ModelGateway` 验证运行时分支）。
+- **已知边界**：对象存储仅本地磁盘驱动（S3 驱动待接入）；`document_chunks.embedding` 维度未固定前未建 ivfflat / hnsw 索引；扫描件 PDF 不做 OCR；`.doc` 仅正文抽取；预签名上传 URL 签名复用 `AUTH_CODE_SECRET`。
 
 ### 2.5 客户端 BYOK 接口（`@yai/shared`）
 
@@ -222,8 +234,8 @@ testing 中重复点击：忽略，不重复请求
 | A01 | 零配置首聊：≤3 次点击、≤60 秒收到首条流式回复，可停止 | mobile 启动 / 对话；server chat SSE | 部分：SSE 流式与停止计费已实现；移动端对话页待做 |
 | A02 | 内置两档与额度：模型与消耗展示、进度同步、不足阻断并给自有 / 升级入口 | shared catalog；server quota；mobile 模型中心 | 部分：服务端两档、预估 / 确认 / 实扣 / 402 已实现并有单测；移动端 UI 待做 |
 | A03 | 停止、重试、历史：停止保留内容且不重复扣；重试不重复用户消息；重进历史仍在 | server chat；mobile；sessions 持久化 | 部分：停止保留与部分计费已实现；历史落库与重试待做 |
-| A04 | 研究任务：步骤、≥5 来源、带引用、可预览 / 导出 MD/PDF、可停止 / 重试、无来源不称已核实 | server `research` 管线；检索；导出 | 部分：Mock 事件协议（步骤 / 6 来源 / 产物）已实现；真实检索与 PDF 导出待做 |
-| A05 | 文档问答：≤20MB 索引、页码 / 段落引用可定位、无依据拒答、无文件引导 | server `document` 管线；上传 / 解析 / 索引；mobile | 部分：Mock 引导 / 拒答 / 引用事件已实现；真实上传、解析、pgvector 检索待做 |
+| A04 | 研究任务：步骤、≥5 来源、带引用、可预览 / 导出 MD/PDF、可停止 / 重试、无来源不称已核实 | server `research` 管线；检索；导出 | 部分（服务端已实现）：真实检索 / 来源校验 / 注入防护 / 引用校验 / 产物 MD+PDF 导出；mock provider 全链路与本地 HTTP 搜索协议已验证，真实搜索与上游模型凭据联调、移动端 UI 待做 |
+| A05 | 文档问答：≤20MB 索引、页码 / 段落引用可定位、无依据拒答、无文件引导 | server `document` 管线；上传 / 解析 / 索引；mobile | 部分（服务端已实现）：上传 / 解析（PDF 页码、Word/TXT 段落）/ 分块 / pgvector 检索 / 真实引用与拒答 / 失败重试；Postgres+pgvector 集成已验证，真实 embedding 凭据联调、移动端 UI 与 OCR 待做 |
 | B01 | 配置入口与表单：≤4 步、5 入口、自动预填、四字段可编辑 | mobile 配置页；shared presets | 部分：5 入口预设与校验已实现；App.tsx 有测试表单雏形；完整页面与路由待做 |
 | B02 | 字段校验：Base URL / Key / 模型名错误定位到字段，保存不可用 | shared `validateModelConfig` | 已实现（单测覆盖） |
 | B03 | 测试连接与保存：loading、成功延迟、失败可行动原因、仅成功可保存、保存后设为当前 | shared `testByokConnection`；mobile keyStore / 列表 | 部分：测试连接已实现（含 Anthropic / 回退 / 超时 / 401 单测）；保存与列表状态机待做 |
@@ -249,8 +261,8 @@ testing 中重复点击：忽略，不重复请求
 | 自有模型图片 / 文件（Q6） | P0 只承诺文本 | 产品 / 研发 |
 | 研究 / 文档使用自有模型 | P0 显式切换内置并确认；P1 评估设备端模型调用 | 产品 / 架构 |
 | Android 局域网明文 | 仅允许私有网段，上线前用 network security config 限定 | 移动端 / 上线 |
-| PDF 导出 | 服务端生成，与 Markdown 同源 | 全栈 |
-| 嵌入模型 / 检索参数 | 文档管线设计时确定（pgvector） | 架构 / 全栈 |
+| PDF 导出 | 已落地：服务端 `pdfkit` 与 Markdown 同源（CJK 字体自动探测 / `YAI_PDF_FONT_PATH`） | 全栈 |
+| 嵌入模型 / 检索参数 | 已定默认（ADR-0002）：mock 384 维 / `openai-compatible` 可配；分块 800 / 重叠 100；top-k 5；距离阈值 0=auto（mock 0.92 / 外部 0.45）；`YAI_EMBEDDING_*` 切换真实模型 | 架构 / 全栈 |
 | 认证与 IAP 供应商 | 验证码登录 / 会话已实现；短信 / 邮件发送供应商待接入（非生产 `devCode`）；IAP 应用商店收据校验 | 账号 / 商业化 |
 
 ## 7. 本地开发与验证
@@ -274,15 +286,19 @@ TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/
 
 当前已验证：
 
-- `packages/shared`：18 个单测（BYOK 校验 / 连接测试 / 两条流式协议 / 停止 / 超时 / 错误映射 14 个；认证契约 strict 校验 3 个；SSE 分块活动回调 1 个）。
-- `apps/server`：43 个单测（应用路由 14 个：验证码登录 / 刷新轮换 / 登出 / 401 / 403 / 限流 / SSE 顺序与实扣 / 拒收 apiKey / 额度阻断与确认 / 研究 / 文档 Mock / 分享鉴权；`AuthService` 8 个：冷却 / 过期 / 尝试次数 / 每身份与每 IP 限流 / 刷新与登出；上游网关 12 个：协议与模型映射 / usage 兼容与无 usage 按 1 点 / 5xx 与 429 重试及 Retry-After / 401 不重试 / 首包与流空闲超时 / 已输出 delta 不重试 / 外部 abort（含 usage 已到按 token 结算）/ 流内错误与非 SSE / 配置校验；本地 mock upstream HTTP 集成 4 个：真实 SSE 流式与入账、503 重试、5xx 耗尽 0 扣、客户端中途断开停止计费；环境配置 5 个）。
-- `apps/server` Postgres 集成测试（7 个，未设置 `TEST_DATABASE_URL` 时跳过）：迁移幂等（含 0002_auth）、认证持久化（验证码摘要、会话、刷新轮换、登出、过期）、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享归属 / 403 / 撤销 / 过期、会话 / 消息 / 附件 / 文档块（pgvector 检索）/ 产物 / 订阅、真实 Postgres 端到端 Bearer 鉴权 SSE 与跨进程分享创建 / 归属撤销。
+- `packages/shared`：21 个单测（BYOK 校验 / 连接测试 / 两条流式协议 / 停止 / 超时 / 错误映射 15 个；认证契约 3 个；SSE 分块活动回调 1 个；文档上传 / 来源契约 3 个）。
+- `apps/server`：74 个单测 + 8 个 Postgres 集成测试（未设置 `TEST_DATABASE_URL` 时跳过；2026-12-25 本地 PostgreSQL 17 + pgvector 0.8 实测 82 个全通过）。
+  - 应用路由 14 个：验证码登录 / 刷新轮换 / 登出 / 401 / 403 / 限流 / SSE 顺序与实扣 / 拒收 apiKey / 额度阻断与确认 / 研究真实管线 / 文档上传 + 回答 + 拒答 / 分享鉴权。
+  - 研究与文档管线：来源校验 / 注入防护 / HTML 文本提取 6 个；mock 研究端到端（≥5 来源、注入清洗、引用可追溯、产物落库、MD / PDF 导出与归属校验）、来源不足 / 检索失败 0 扣、SearXNG + HTTP 抓取本地协议集成、上游模型注入分支（内部 gateway 替身）6 个；解析 / 分块（PDF 真实页码、DOCX 段落、TXT 段落）、上传 presign / 签名 / 大小 / 类型 / 归属、PDF 真实页码引用与拒答、失败重试、会话附件回退、未完成产物不可导出 9 个；embedding OpenAI 兼容协议（鉴权 / 批量 / 顺序 / 维度 / 超时 / abort / 错误映射）、Tavily / SearXNG 本地 HTTP 协议、PDF 渲染 6 个。
+  - 上游网关 12 个、本地 mock upstream HTTP 集成 4 个、认证 8 个、环境配置 9 个（含 embedding / search / 私有抓取 / 分块与来源阈值校验）。
+- `apps/server` Postgres 集成测试（8 个，本地 PostgreSQL 17 + pgvector 0.8 实测）：迁移幂等（含 0003_documents_research）、认证持久化、额度账本 / 确认 / 封顶 / 跨月重置 / 套餐调整、分享归属 / 403 / 撤销 / 过期、会话 / 消息 / 附件（`page_count / chunk_count / error`）/ 文档块（`ordinal` + pgvector 检索）/ 产物 `content` / 订阅、真实 Postgres 端到端 Bearer 鉴权 SSE 与跨进程分享、文档上传 → 解析 → 分块 → pgvector 检索 → 真实页码 / 段落引用 → 拒答端到端、研究产物落库与 MD / PDF 导出。
 - 真实 HTTP 冒烟：`/healthz`、验证码登录 → Bearer 调用 `/api/v1/quota`、`/api/v1/chat/stream`（含中途断开按部分扣费）、`/api/v1/shares` 创建 / 公开读取 / 非本人 403 / 撤销 410 与 Web `/s/[token]` 渲染。
-- 上游网关本地 mock upstream 冒烟：`YAI_MODEL_MODE=upstream` 指向本地 Node HTTP mock SSE 服务，验证请求头 / 模型映射、流式 delta、usage 与额度入账、503 重试、5xx 耗尽 0 扣、客户端中止后的 stopped / 部分扣费。真实 `YAI_CLOUD_*` 凭据下的厂商协议兼容、网关限流 / 配额告警与生产 HTTPS 端点待凭据到位后验证。
+- 本轮新增真实 HTTP 冒烟（PostgreSQL 17 + pgvector 0.8 + 构建产物 `apps/server/dist/index.js`）：验证码登录 → 预签名上传 TXT → `complete` 索引 3 个分块 → 文档问答（2 条真实段落引用、含精确 quote、`usage.quotaCharged=6`）→ 无依据问题拒答（`refused` 且无 sources）→ 研究任务（6 个来源、产物 MD、`usage.quotaCharged=8`）→ 导出 MD（1456 字节，含参考来源）与 PDF（`%PDF-`，100110 字节）。
+- 外部依赖边界：Tavily / SearXNG / OpenAI 兼容 embedding / 上游模型在无真实凭据情况下均以本地 mock 或本地 HTTP 替身验证协议、错误映射、超时与中止；真实凭据下的厂商兼容性与生成质量待环境提供后验证。S3 对象存储驱动、扫描件 OCR、固定维度后的向量索引待后续接入。
 
 ## 8. 下一里程碑 Definition of Done（Phase 2）
 
-> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403 已完成（防刷限流暂为进程内实现）；「游客 1 次内置对话」仍待做。内置模型真实上游网关已接入（`YAI_MODEL_MODE=upstream`，含配置校验、流式解析、错误映射、首包 / 流空闲超时与重试；已用本地 mock upstream 验证协议与流式链路，真实 `YAI_CLOUD_*` 凭据联调待环境提供）；`research` / `document` 在 upstream 模式下仍待第 3 项真实管线。
+> 进度（2026-12-25）：第 1 项 Postgres 仓储部分已完成（内存实现已从服务端移除，仅测试替身保留在 `apps/server/test/helpers`）；Redis 限流 / 任务队列待做。第 2 项验证码登录、`x-user-id` 替换、分享归属鉴权与 401/403 已完成（防刷限流暂为进程内实现）；「游客 1 次内置对话」仍待做。内置模型真实上游网关已接入（`YAI_MODEL_MODE=upstream`，含配置校验、流式解析、错误映射、首包 / 流空闲超时与重试；已用本地 mock upstream 验证协议与流式链路，真实 `YAI_CLOUD_*` 凭据联调待环境提供）。**第 3 项研究 / 文档真实管线已完成服务端实现**（见 2.4.2 与 ADR-0002）：研究 ≥5 来源校验 / 注入防护 / 引用可追溯 / 产物 MD+PDF 导出、文档上传 / 解析 / 分块 / pgvector 检索 / 真实页码段落引用与拒答，mock 模式零外部依赖可用；本地 PostgreSQL 17 + pgvector 集成验证通过；真实搜索 / embedding / 上游模型凭据联调、对象存储 S3 驱动与移动端 UI 仍待后续。
 
 1. Postgres 仓储替换内存实现（会话、消息、额度账本、分享、附件、文档块）；Redis 限流 / 任务队列。
 2. 登录（验证码）替换 `x-user-id`；分享创建 / 撤销加鉴权与归属校验；游客限制。
