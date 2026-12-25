@@ -1,0 +1,446 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  AuthSessionResponse,
+  BuiltinChatRequest,
+  ChatStreamEvent,
+  FetchLike,
+  UploadPresignResponse,
+} from '@yai/shared';
+import { ApiError } from '../src/api/errors';
+import { ServerClient, type AuthStore } from '../src/api/serverClient';
+
+class MemoryAuthStore implements AuthStore {
+  session: AuthSessionResponse | null;
+  writes: Array<AuthSessionResponse | null> = [];
+
+  constructor(initial: AuthSessionResponse | null = null) {
+    this.session = initial;
+  }
+
+  getSession(): AuthSessionResponse | null {
+    return this.session;
+  }
+
+  setSession(session: AuthSessionResponse | null): void {
+    this.session = session;
+    this.writes.push(session);
+  }
+}
+
+function makeSession(token = 'access-old-token', refreshToken = 'refresh-old-token'): AuthSessionResponse {
+  return {
+    token,
+    tokenType: 'Bearer',
+    expiresAt: '2026-12-25T12:00:00.000Z',
+    refreshToken,
+    refreshExpiresAt: '2027-01-24T10:00:00.000Z',
+    user: { id: 'usr_1', plan: 'free', phone: '+8613800000000', email: null },
+  };
+}
+
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+}
+
+function sseResponse(frames: Array<ChatStreamEvent | string>): Response {
+  const text = frames
+    .map((frame) => (typeof frame === 'string' ? frame : `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`))
+    .join('');
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+interface RecordedRequest {
+  url: string;
+  init: RequestInit | undefined;
+}
+
+function fakeFetch(handler: (request: RecordedRequest) => Response | Promise<Response>) {
+  const requests: RecordedRequest[] = [];
+  const fetchImpl: FetchLike = async (input, init) => {
+    const request = { url: input, init };
+    requests.push(request);
+    return handler(request);
+  };
+  return { fetchImpl, requests };
+}
+
+function headerValue(init: RequestInit | undefined, name: string): string | undefined {
+  const headers = (init?.headers ?? {}) as Record<string, string>;
+  return headers[name] ?? headers[name.toLowerCase()];
+}
+
+const base = 'http://192.168.1.5:8787';
+
+describe('ServerClient auth', () => {
+  it('requests verification code and stores session after verify', async () => {
+    const auth = new MemoryAuthStore();
+    const session = makeSession('access-new-token', 'refresh-new-token');
+    const { fetchImpl, requests } = fakeFetch(({ url }) => {
+      if (url.endsWith('/api/v1/auth/code')) {
+        return jsonResponse(200, { ok: true, expiresInSeconds: 300, resendAfterSeconds: 60, devCode: '123456' });
+      }
+      if (url.endsWith('/api/v1/auth/verify')) return jsonResponse(200, session);
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'missing' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const code = await client.requestCode({ channel: 'phone', target: '+8613800000000' });
+    expect(code.devCode).toBe('123456');
+    expect(JSON.parse(String(requests[0]!.init?.body))).toEqual({ channel: 'phone', target: '+8613800000000' });
+
+    const verified = await client.verify({ channel: 'phone', target: '+8613800000000', code: '123456' });
+    expect(verified.token).toBe('access-new-token');
+    expect(auth.session?.token).toBe('access-new-token');
+    expect(auth.writes).toHaveLength(1);
+  });
+
+  it('validates auth input strictly before calling the server', async () => {
+    const auth = new MemoryAuthStore();
+    const { fetchImpl, requests } = fakeFetch(() => jsonResponse(200, {}));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(client.requestCode({ channel: 'email', target: 'not-an-email' })).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'INVALID_REQUEST',
+    });
+    await expect(
+      client.verify({ channel: 'phone', target: '+8613800000000', code: '12' }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('maps rate limit envelope with retry-after', async () => {
+    const auth = new MemoryAuthStore();
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse(
+        429,
+        { error: { code: 'RATE_LIMITED', message: '验证码发送过于频繁，请 45 秒后重试', details: { retryAfterSeconds: 45 } } },
+        { 'retry-after': '45' },
+      ),
+    );
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const error = await client.requestCode({ channel: 'phone', target: '+8613800000000' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ code: 'RATE_LIMITED', status: 429, retryAfterSeconds: 45 });
+  });
+
+  it('attaches bearer token and refreshes once on 401 before retrying', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const rotated = makeSession('access-rotated-token', 'refresh-rotated-token');
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      if (url.endsWith('/api/v1/quota')) {
+        if (headerValue(init, 'authorization') === 'Bearer access-old-token') {
+          return jsonResponse(401, { error: { code: 'UNAUTHORIZED', message: '登录已过期' } });
+        }
+        return jsonResponse(200, {
+          userId: 'usr_1',
+          plan: 'free',
+          total: 100,
+          used: 10,
+          remaining: 90,
+          state: 'ok',
+          periodStart: '2026-12-01T00:00:00.000Z',
+          periodEnd: '2027-01-01T00:00:00.000Z',
+        });
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        expect(JSON.parse(String(init?.body))).toEqual({ refreshToken: 'refresh-old-token' });
+        return jsonResponse(200, rotated);
+      }
+      return jsonResponse(404, {});
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const quota = await client.getQuota();
+    expect(quota.remaining).toBe(90);
+    expect(requests.map((r) => r.url.replace(base, ''))).toEqual([
+      '/api/v1/quota',
+      '/api/v1/auth/refresh',
+      '/api/v1/quota',
+    ]);
+    expect(auth.session?.token).toBe('access-rotated-token');
+    expect(headerValue(requests[2]!.init, 'authorization')).toBe('Bearer access-rotated-token');
+  });
+
+  it('clears session and notifies when refresh fails', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    let cleared = 0;
+    const { fetchImpl } = fakeFetch(({ url }) => {
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return jsonResponse(401, { error: { code: 'UNAUTHORIZED', message: '登录已过期，请重新登录' } });
+      }
+      return jsonResponse(401, { error: { code: 'UNAUTHORIZED', message: '登录已过期' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth, onAuthCleared: () => (cleared += 1) });
+    await expect(client.getQuota()).rejects.toMatchObject({ code: 'UNAUTHORIZED', status: 401 });
+    expect(auth.session).toBeNull();
+    expect(cleared).toBe(1);
+  });
+
+  it('requires login before authorized requests', async () => {
+    const auth = new MemoryAuthStore(null);
+    const { fetchImpl, requests } = fakeFetch(() => jsonResponse(200, {}));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(client.getQuota()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('logs out on server and clears local session even if server fails', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl, requests } = fakeFetch(() => jsonResponse(500, { error: { code: 'INTERNAL_ERROR', message: 'boom' } }));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await client.logout();
+    expect(requests[0]!.url).toBe(`${base}/api/v1/auth/logout`);
+    expect(requests[0]!.init?.method).toBe('POST');
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+    expect(auth.session).toBeNull();
+  });
+
+  it('clears session on logout with an expired token without opening the login-expired flow', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    let cleared = 0;
+    const { fetchImpl, requests } = fakeFetch(() => jsonResponse(401, { error: { code: 'UNAUTHORIZED', message: '登录已过期' } }));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth, onAuthCleared: () => (cleared += 1) });
+    await client.logout();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe(`${base}/api/v1/auth/logout`);
+    expect(auth.session).toBeNull();
+    expect(cleared).toBe(0);
+  });
+});
+
+describe('ServerClient chat streaming', () => {
+  const request: BuiltinChatRequest = {
+    sessionId: 'srv-session-1',
+    agentId: 'general',
+    modelId: 'builtin-fast',
+    messages: [{ role: 'user', content: '你好' }],
+  };
+
+  it('streams ordered SSE events and validates the shared contract', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const frames: ChatStreamEvent[] = [
+      {
+        type: 'message.started',
+        messageId: 'msg-1',
+        sessionId: 'srv-session-1',
+        agentId: 'general',
+        modelId: 'builtin-fast',
+        createdAt: '2026-12-25T10:00:00.000Z',
+      },
+      { type: 'delta', text: '你好' },
+      { type: 'usage', usage: { modelId: 'builtin-fast', modelName: 'YAI 极速', source: 'builtin', quotaCharged: 1, quotaRemaining: 99 } },
+      { type: 'done', messageId: 'msg-1', finishReason: 'stop' },
+    ];
+    const { fetchImpl, requests } = fakeFetch(() => sseResponse(frames));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const received: ChatStreamEvent[] = [];
+    const result = await client.streamChat(request, { onEvent: (event) => received.push(event) });
+    expect(result.aborted).toBe(false);
+    expect(received).toEqual(frames);
+    const body = JSON.parse(String(requests[0]!.init?.body));
+    expect(body).toEqual(request);
+    expect(body).not.toHaveProperty('apiKey');
+    expect(headerValue(requests[0]!.init, 'accept')).toBe('text/event-stream');
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+  });
+
+  it('throws ApiError for pre-stream 402 quota confirm / exhausted envelopes', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse(402, {
+        error: {
+          code: 'QUOTA_CONFIRM_REQUIRED',
+          message: '本次任务预计消耗 6–12 额度，当前剩余 8，请确认后继续',
+          actions: ['confirm_estimate', 'use_own_model', 'upgrade_pro'],
+          details: { plan: 'free', remaining: 8, estimate: { min: 6, max: 12 } },
+        },
+      }),
+    );
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const error = await client.streamChat(request, { onEvent: () => undefined }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      code: 'QUOTA_CONFIRM_REQUIRED',
+      status: 402,
+      actions: ['confirm_estimate', 'use_own_model', 'upgrade_pro'],
+      details: { plan: 'free', remaining: 8, estimate: { min: 6, max: 12 } },
+    });
+  });
+
+  it('returns aborted when the caller stops the request', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const controller = new AbortController();
+    const fetchImpl: FetchLike = (_input, init) => {
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    };
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const promise = client.streamChat(request, { onEvent: () => undefined, signal: controller.signal });
+    controller.abort();
+    await expect(promise).resolves.toEqual({ aborted: true });
+  });
+
+  it('refreshes session on 401 before streaming', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const rotated = makeSession('access-rotated', 'refresh-rotated');
+    const { fetchImpl, requests } = fakeFetch(({ url, init }) => {
+      if (url.endsWith('/api/v1/auth/refresh')) return jsonResponse(200, rotated);
+      if (headerValue(init, 'authorization') === 'Bearer access-old-token') {
+        return jsonResponse(401, { error: { code: 'UNAUTHORIZED', message: '过期' } });
+      }
+      return sseResponse([{ type: 'done', messageId: 'm1', finishReason: 'stop' }]);
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const events: ChatStreamEvent[] = [];
+    const result = await client.streamChat(request, { onEvent: (event) => events.push(event) });
+    expect(result.aborted).toBe(false);
+    expect(events).toHaveLength(1);
+    expect(requests).toHaveLength(3);
+    expect(auth.session?.token).toBe('access-rotated');
+  });
+
+  it('rejects malformed stream frames', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl } = fakeFetch(() => sseResponse(['event: delta\ndata: not-json\n\n']));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(client.streamChat(request, { onEvent: () => undefined })).rejects.toMatchObject({
+      code: 'UPSTREAM_ERROR',
+    });
+  });
+});
+
+describe('ServerClient uploads / documents / artifacts', () => {
+  it('presigns strictly, uploads bytes without bearer token, and completes indexing', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const presign: UploadPresignResponse = {
+      attachment: {
+        id: 'att-1',
+        name: 'notes.txt',
+        mime: 'text/plain',
+        sizeBytes: 5,
+        status: 'indexing',
+        sessionId: null,
+        pageCount: null,
+        chunkCount: null,
+        error: null,
+        createdAt: '2026-12-25T10:00:00.000Z',
+        updatedAt: '2026-12-25T10:00:00.000Z',
+      },
+      upload: {
+        url: 'http://localhost:8787/api/v1/uploads/att-1/content?expires=1&signature=sig',
+        method: 'PUT',
+        headers: { 'content-type': 'text/plain' },
+        expiresAt: '2026-12-25T10:10:00.000Z',
+      },
+    };
+    const { fetchImpl, requests } = fakeFetch(({ url }) => {
+      if (url.endsWith('/api/v1/uploads/presign')) return jsonResponse(200, presign);
+      if (url.includes('/api/v1/uploads/att-1/content')) return jsonResponse(200, { ok: true, attachmentId: 'att-1', sizeBytes: 5 });
+      if (url.endsWith('/api/v1/uploads/att-1/complete')) {
+        return jsonResponse(200, { document: { ...presign.attachment, status: 'ready', chunkCount: 1 } });
+      }
+      return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'missing' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+
+    const presigned = await client.presignUpload({ name: 'notes.txt', mime: 'text/plain', sizeBytes: 5 });
+    expect(presigned.attachment.id).toBe('att-1');
+    expect(JSON.parse(String(requests[0]!.init?.body))).toEqual({ name: 'notes.txt', mime: 'text/plain', sizeBytes: 5 });
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+
+    const bytes = new Uint8Array([104, 101, 108, 108, 111]);
+    await client.uploadContent(presigned, bytes);
+    const uploadRequest = requests[1]!;
+    // localhost 预签名地址改写为当前 API host，且不携带登录令牌
+    expect(uploadRequest.url).toBe('http://192.168.1.5:8787/api/v1/uploads/att-1/content?expires=1&signature=sig');
+    expect(uploadRequest.init?.method).toBe('PUT');
+    expect(headerValue(uploadRequest.init, 'authorization')).toBeUndefined();
+    expect(headerValue(uploadRequest.init, 'content-type')).toBe('text/plain');
+    expect(uploadRequest.init?.body).toBe(bytes);
+    expect(uploadRequest.init?.redirect).toBe('error');
+
+    const completed = await client.completeUpload('att-1');
+    expect(completed.document.status).toBe('ready');
+    expect(requests[2]!.init?.method).toBe('POST');
+    expect(headerValue(requests[2]!.init, 'authorization')).toBe('Bearer access-old-token');
+  });
+
+  it('rejects presign payload with extra fields such as apiKey', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl, requests } = fakeFetch(() => jsonResponse(200, {}));
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(
+      client.presignUpload({ name: 'a.txt', mime: 'text/plain', sizeBytes: 1, apiKey: 'sk-should-not-send' } as never),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('lists / gets documents with bearer auth', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const { fetchImpl, requests } = fakeFetch(({ url }) => {
+      if (url.includes('/api/v1/documents?')) return jsonResponse(200, { documents: [] });
+      if (url.endsWith('/api/v1/documents/att-1')) {
+        return jsonResponse(200, {
+          document: {
+            id: 'att-1',
+            name: 'a.pdf',
+            mime: 'application/pdf',
+            sizeBytes: 10,
+            status: 'ready',
+            sessionId: null,
+            pageCount: 2,
+            chunkCount: 3,
+            error: null,
+            createdAt: '2026-12-25T10:00:00.000Z',
+            updatedAt: '2026-12-25T10:00:00.000Z',
+          },
+          chunks: [{ id: 'chunk-1', page: 1, paragraph: null, content: '原文' }],
+        });
+      }
+      return jsonResponse(404, {});
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    await expect(client.listDocuments('session 1')).resolves.toEqual({ documents: [] });
+    expect(requests[0]!.url).toBe(`${base}/api/v1/documents?sessionId=session%201`);
+    const detail = await client.getDocument('att-1');
+    expect(detail.chunks[0]!.content).toBe('原文');
+    expect(headerValue(requests[1]!.init, 'authorization')).toBe('Bearer access-old-token');
+  });
+
+  it('exports artifacts and parses UTF-8 file names', async () => {
+    const auth = new MemoryAuthStore(makeSession());
+    const bytes = new Uint8Array([37, 80, 68, 70, 45]);
+    const { fetchImpl, requests } = fakeFetch(({ url }) => {
+      if (url.includes('/api/v1/artifacts/art-1/export?format=pdf')) {
+        return new Response(bytes, {
+          status: 200,
+          headers: {
+            'content-type': 'application/pdf',
+            'content-disposition': `attachment; filename="__.pdf"; filename*=UTF-8''%E6%8A%A5%E5%91%8A.pdf`,
+          },
+        });
+      }
+      return jsonResponse(404, { error: { code: 'ARTIFACT_NOT_FOUND', message: '产物不存在' } });
+    });
+    const client = new ServerClient({ baseUrl: base, fetchImpl, auth });
+    const result = await client.exportArtifact('art-1', 'pdf');
+    expect(result.fileName).toBe('报告.pdf');
+    expect(result.contentType).toBe('application/pdf');
+    expect(Array.from(result.bytes)).toEqual([37, 80, 68, 70, 45]);
+    expect(requests[0]!.init?.method).toBe('POST');
+    expect(headerValue(requests[0]!.init, 'authorization')).toBe('Bearer access-old-token');
+
+    await expect(client.exportArtifact('missing', 'md')).rejects.toMatchObject({ code: 'ARTIFACT_NOT_FOUND' });
+  });
+});

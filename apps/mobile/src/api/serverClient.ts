@@ -1,0 +1,349 @@
+import {
+  AuthCodeRequestSchema,
+  AuthVerifyRequestSchema,
+  BuiltinChatRequestSchema,
+  ChatStreamEventSchema,
+  UploadPresignRequestSchema,
+  consumeSseStream,
+  type Artifact,
+  type AuthCodeRequest,
+  type AuthCodeResponse,
+  type AuthSessionResponse,
+  type AuthVerifyRequest,
+  type BuiltinChatRequest,
+  type ChatStreamEvent,
+  type DocumentDetailResponse,
+  type DocumentListResponse,
+  type FetchLike,
+  type QuotaSummary,
+  type UploadCompleteResponse,
+  type UploadPresignRequest,
+  type UploadPresignResponse,
+} from '@yai/shared';
+import { ApiError, isAbortError } from './errors';
+
+/** 会话令牌存取抽象：真实实现写 Keychain / Keystore，测试可注入内存实现。 */
+export interface AuthStore {
+  getSession(): AuthSessionResponse | null;
+  setSession(session: AuthSessionResponse | null): void | Promise<void>;
+}
+
+export interface ServerClientOptions {
+  baseUrl: string;
+  fetchImpl?: FetchLike;
+  auth: AuthStore;
+  onAuthCleared?: () => void;
+}
+
+export interface StreamChatHandlers {
+  onEvent: (event: ChatStreamEvent) => void;
+  signal?: AbortSignal;
+}
+
+export interface ExportArtifactResult {
+  fileName: string;
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+type RequestInitLike = RequestInit;
+
+function parseFileName(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1]);
+    } catch {
+      // 落到普通 filename
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  return plain?.[1] ?? fallback;
+}
+
+/**
+ * YAI 服务端 API 客户端（REST + SSE）。
+ * - 所有需登录的请求自动带 Bearer 会话令牌；401 时用 refresh token 轮换一次并重试。
+ * - 不接收 apiKey、不代理 BYOK；上传直传 URL 不带登录态。
+ * - 错误统一解析为 ApiError（code / message / actions / details）。
+ */
+export class ServerClient {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: FetchLike;
+  private readonly auth: AuthStore;
+  private readonly onAuthCleared: (() => void) | undefined;
+
+  constructor(options: ServerClientOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike);
+    this.auth = options.auth;
+    this.onAuthCleared = options.onAuthCleared;
+  }
+
+  private endpoint(path: string): string {
+    return `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+  }
+
+  private async toApiError(response: Response): Promise<ApiError> {
+    let body: unknown;
+    try {
+      const text = await response.text();
+      if (text) body = JSON.parse(text);
+    } catch {
+      // 非 JSON 错误体按状态码兜底
+    }
+    return ApiError.fromResponse(response.status, body, response.headers?.get?.('retry-after') ?? null);
+  }
+
+  private async parseJson<T>(response: Response): Promise<T> {
+    if (!response.ok) throw await this.toApiError(response);
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  }
+
+  private validate<T>(parseResult: { success: true; data: T } | { success: false; error: { issues: Array<{ message?: string }> } }): T {
+    if (!parseResult.success) {
+      throw new ApiError('INVALID_REQUEST', parseResult.error.issues[0]?.message ?? '请求参数不合法', { status: 400 });
+    }
+    return parseResult.data;
+  }
+
+  private async publicPost<T>(path: string, body: unknown): Promise<T> {
+    const response = await this.fetchImpl(this.endpoint(path), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return this.parseJson<T>(response);
+  }
+
+  private async refreshSession(): Promise<AuthSessionResponse | null> {
+    const current = this.auth.getSession();
+    if (!current?.refreshToken) return null;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.endpoint('/api/v1/auth/refresh'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ refreshToken: current.refreshToken }),
+      });
+    } catch {
+      return null;
+    }
+    if (!response.ok) {
+      try {
+        await response.text();
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    const next = (await response.json()) as AuthSessionResponse;
+    await this.auth.setSession(next);
+    return next;
+  }
+
+  private async authorizedFetch(path: string, init: RequestInitLike = {}, allowRefresh = true): Promise<Response> {
+    const session = this.auth.getSession();
+    if (!session) {
+      throw new ApiError('UNAUTHORIZED', '请先登录后再继续', { status: 401 });
+    }
+    const baseHeaders: Record<string, string> = { accept: 'application/json' };
+    const buildHeaders = (token: string): Record<string, string> => ({
+      ...baseHeaders,
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+      authorization: `Bearer ${token}`,
+    });
+    let response = await this.fetchImpl(this.endpoint(path), { ...init, headers: buildHeaders(session.token) });
+    if (response.status === 401 && allowRefresh) {
+      try {
+        await response.text();
+      } catch {
+        // ignore
+      }
+      const next = await this.refreshSession();
+      if (!next) {
+        await this.auth.setSession(null);
+        this.onAuthCleared?.();
+        throw new ApiError('UNAUTHORIZED', '登录已过期，请重新登录', { status: 401 });
+      }
+      response = await this.fetchImpl(this.endpoint(path), { ...init, headers: buildHeaders(next.token) });
+    }
+    if (response.status === 401) {
+      try {
+        await response.text();
+      } catch {
+        // ignore
+      }
+      await this.auth.setSession(null);
+      this.onAuthCleared?.();
+      throw new ApiError('UNAUTHORIZED', '登录已过期，请重新登录', { status: 401 });
+    }
+    return response;
+  }
+
+  private async authorizedJson<T>(path: string, init: RequestInitLike = {}): Promise<T> {
+    const response = await this.authorizedFetch(path, init);
+    return this.parseJson<T>(response);
+  }
+
+  async requestCode(input: AuthCodeRequest): Promise<AuthCodeResponse> {
+    const payload = this.validate(AuthCodeRequestSchema.safeParse(input));
+    return this.publicPost<AuthCodeResponse>('/api/v1/auth/code', payload);
+  }
+
+  async verify(input: AuthVerifyRequest): Promise<AuthSessionResponse> {
+    const payload = this.validate(AuthVerifyRequestSchema.safeParse(input));
+    const session = await this.publicPost<AuthSessionResponse>('/api/v1/auth/verify', payload);
+    await this.auth.setSession(session);
+    return session;
+  }
+
+  async refresh(): Promise<AuthSessionResponse> {
+    const next = await this.refreshSession();
+    if (!next) {
+      await this.auth.setSession(null);
+      this.onAuthCleared?.();
+      throw new ApiError('UNAUTHORIZED', '登录已过期，请重新登录', { status: 401 });
+    }
+    return next;
+  }
+
+  async logout(): Promise<void> {
+    const session = this.auth.getSession();
+    if (!session) return;
+    try {
+      // 直接调用而不走 authorizedFetch：退出登录不应触发 refresh / 登录过期浮层
+      const response = await this.fetchImpl(this.endpoint('/api/v1/auth/logout'), {
+        method: 'POST',
+        headers: { accept: 'application/json', authorization: `Bearer ${session.token}` },
+      });
+      if (!response.ok) await response.text().catch(() => undefined);
+    } catch {
+      // 退出登录以本机清除为准（离线也允许退出）
+    } finally {
+      await this.auth.setSession(null);
+    }
+  }
+
+  async getQuota(): Promise<QuotaSummary> {
+    return this.authorizedJson<QuotaSummary>('/api/v1/quota', { method: 'GET' });
+  }
+
+  /**
+   * 内置模型流式对话（POST /api/v1/chat/stream）。
+   * 发送前错误（402 / 400 等）以 ApiError 抛出；流内 error 事件通过 onEvent 交付。
+   * 用户停止 = abort signal；返回 { aborted: true }，调用方保留已收到内容。
+   */
+  async streamChat(input: BuiltinChatRequest, handlers: StreamChatHandlers): Promise<{ aborted: boolean }> {
+    const payload = this.validate(BuiltinChatRequestSchema.safeParse(input));
+    let response: Response;
+    try {
+      response = await this.authorizedFetch('/api/v1/chat/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify(payload),
+        ...(handlers.signal ? { signal: handlers.signal } : {}),
+      });
+    } catch (error) {
+      if (handlers.signal?.aborted || isAbortError(error)) return { aborted: true };
+      throw error;
+    }
+    if (!response.ok) throw await this.toApiError(response);
+    if (!response.body) {
+      throw new ApiError('UPSTREAM_ERROR', '服务未返回流式响应', { status: 502, retryable: true });
+    }
+    let invalidEvent = false;
+    try {
+      await consumeSseStream(response.body, (data) => {
+        if (!data || data === '[DONE]') return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          invalidEvent = true;
+          return;
+        }
+        const event = ChatStreamEventSchema.safeParse(parsed);
+        if (event.success) handlers.onEvent(event.data);
+        else invalidEvent = true;
+      });
+    } catch (error) {
+      if (handlers.signal?.aborted || isAbortError(error)) return { aborted: true };
+      throw error;
+    }
+    if (invalidEvent) {
+      throw new ApiError('UPSTREAM_ERROR', '服务端返回了无法解析的流式事件', { status: 502, retryable: true });
+    }
+    return { aborted: false };
+  }
+
+  async presignUpload(input: UploadPresignRequest): Promise<UploadPresignResponse> {
+    const payload = this.validate(UploadPresignRequestSchema.safeParse(input));
+    return this.authorizedJson<UploadPresignResponse>('/api/v1/uploads/presign', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  private resolveUploadUrl(raw: string): string {
+    if (!/^https?:\/\//i.test(raw)) return this.endpoint(raw);
+    try {
+      const target = new URL(raw);
+      const base = new URL(this.baseUrl);
+      // 服务端默认 PUBLIC_API_BASE_URL 可能是 localhost；真机 / 模拟器通过局域网地址访问时改写 host（签名在查询串，不受影响）
+      const localHosts = new Set(['localhost', '127.0.0.1']);
+      if (localHosts.has(target.hostname) && !localHosts.has(base.hostname)) {
+        target.protocol = base.protocol;
+        target.host = base.host;
+        return target.toString();
+      }
+      return raw;
+    } catch {
+      return raw;
+    }
+  }
+
+  /** 凭预签名 URL 直传原始字节；不携带登录令牌（签名即授权）。 */
+  async uploadContent(presign: UploadPresignResponse, bytes: Uint8Array): Promise<void> {
+    const response = await this.fetchImpl(this.resolveUploadUrl(presign.upload.url), {
+      method: presign.upload.method,
+      headers: presign.upload.headers,
+      body: bytes as unknown as BodyInit,
+      redirect: 'error',
+    });
+    if (!response.ok) throw await this.toApiError(response);
+    await response.text().catch(() => undefined);
+  }
+
+  async completeUpload(attachmentId: string): Promise<UploadCompleteResponse> {
+    return this.authorizedJson<UploadCompleteResponse>(`/api/v1/uploads/${encodeURIComponent(attachmentId)}/complete`, {
+      method: 'POST',
+    });
+  }
+
+  async listDocuments(sessionId?: string): Promise<DocumentListResponse> {
+    const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return this.authorizedJson<DocumentListResponse>(`/api/v1/documents${query}`, { method: 'GET' });
+  }
+
+  async getDocument(id: string): Promise<DocumentDetailResponse> {
+    return this.authorizedJson<DocumentDetailResponse>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'GET' });
+  }
+
+  async exportArtifact(id: string, format: Artifact['format']): Promise<ExportArtifactResult> {
+    const response = await this.authorizedFetch(
+      `/api/v1/artifacts/${encodeURIComponent(id)}/export?format=${format}`,
+      { method: 'POST', headers: { accept: '*/*' } },
+    );
+    if (!response.ok) throw await this.toApiError(response);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return {
+      fileName: parseFileName(response.headers?.get?.('content-disposition') ?? null, `${id}.${format}`),
+      contentType: response.headers?.get?.('content-type') ?? (format === 'pdf' ? 'application/pdf' : 'text/markdown'),
+      bytes,
+    };
+  }
+}

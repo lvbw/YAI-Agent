@@ -1,0 +1,192 @@
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { QUOTA_PLANS } from '@yai/shared';
+import type { AppController } from '../hooks/useAppController';
+import { dataDestinationShort, dataDestinationText, resolveModel } from '../core/models';
+import { quotaPercent, quotaPlanName, quotaSummaryLabel } from '../core/quota';
+import { colors, radius, spacing } from '../theme';
+import { Badge, Button, Card, ProgressBar, Screen, SectionLabel } from '../components/ui';
+
+export function MeScreen({ controller }: { controller: AppController }) {
+  const { state, auth, exporting } = controller;
+  const quota = state.quota;
+  const plan = quota?.plan ?? auth?.user.plan ?? 'free';
+  const percent = quotaPercent(quota);
+  const resolved = resolveModel(state, state.currentModel);
+  const accountTitle = auth ? auth.user.phone ?? auth.user.email ?? '已登录账号' : '游客模式';
+  const accountSub = auth
+    ? `${quotaPlanName(auth.user.plan)} 计划 · 账号已登录，会话随对话同步`
+    : '未登录 · 本地对话与自有模型配置仅保存在本机';
+  const destination = resolved.source === 'builtin' ? '内置模型 · YAI 云' : dataDestinationShort(state, state.currentModel);
+
+  return (
+    <Screen contentStyle={styles.content}>
+      <View style={styles.headRow}>
+        <View style={styles.head}>
+          <Text style={styles.eyebrow}>ACCOUNT</Text>
+          <Text style={styles.title}>我的</Text>
+          <Text style={styles.subtitle}>额度、数据去向、导出 / 删除与账号登录。</Text>
+        </View>
+        <Pressable style={styles.launchButton} onPress={() => controller.navigate('launch')}>
+          <Text style={styles.launchButtonText}>启动页 ›</Text>
+        </Pressable>
+      </View>
+
+      <Card>
+        <View style={styles.profileRow}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>Y</Text>
+          </View>
+          <View style={styles.flex}>
+            <Text style={styles.profileTitle}>{accountTitle}</Text>
+            <Text style={styles.profileSub}>{accountSub}</Text>
+          </View>
+          <Badge label={quotaPlanName(plan)} tone={plan === 'pro' ? 'amber' : 'neutral'} />
+        </View>
+        <View style={styles.profileActions}>
+          {auth ? (
+            <Button title="退出登录" variant="secondary" size="sm" onPress={() => void controller.logout()} style={styles.flex} />
+          ) : (
+            <Button
+              title="登录 / 注册（验证码）"
+              variant="secondary"
+              size="sm"
+              onPress={() => controller.openLogin('登录后可同步历史、切换自有模型与升级 Pro')}
+              style={styles.flex}
+            />
+          )}
+        </View>
+      </Card>
+
+      <Card>
+        <View style={styles.planHead}>
+          <View>
+            <Text style={styles.planLabel}>当前计划</Text>
+            <Text style={styles.planName}>{quotaPlanName(plan)}</Text>
+          </View>
+          <Button
+            title="升级 Pro"
+            size="sm"
+            onPress={() => controller.openSheet({ type: 'upgrade' })}
+          />
+        </View>
+        <Text style={styles.planSub}>
+          内置额度：{quota ? quotaSummaryLabel(quota) : auth ? '正在同步…' : '登录后查看'} · BYOK 不限量、不扣平台额度
+        </Text>
+        {quota ? <ProgressBar percent={percent} tone={quota.state === 'exhausted' ? 'danger' : quota.state === 'low' ? 'amber' : 'primary'} /> : null}
+        <Text style={styles.planHint}>
+          Free {QUOTA_PLANS.free.monthlyPoints} 点/月；Pro {QUOTA_PLANS.pro.monthlyPoints.toLocaleString()} 点/月（¥{QUOTA_PLANS.pro.priceCnyMonthly}/月，年付 ¥{QUOTA_PLANS.pro.priceCnyYearly}）。
+        </Text>
+      </Card>
+
+      <SectionLabel title="数据与隐私" hint="TRUST" />
+      <View style={styles.listCard}>
+        <Pressable
+          style={styles.listRow}
+          onPress={() => controller.showToast(`当前请求去向：${dataDestinationText(state, state.currentModel)}`)}
+        >
+          <View style={styles.flex}>
+            <Text style={styles.rowTitle}>当前数据去向</Text>
+            <Text style={styles.rowSub}>{destination}</Text>
+          </View>
+          <Text style={styles.rowValue}>查看</Text>
+        </Pressable>
+        <View style={styles.divider} />
+        <Pressable style={styles.listRow} onPress={() => void controller.exportAllData()} disabled={exporting}>
+          <View style={styles.flex}>
+            <Text style={styles.rowTitle}>导出我的数据</Text>
+            <Text style={styles.rowSub}>
+              {exporting ? '正在生成导出包…' : '对话、模型元数据与产物（JSON；永不包含明文 Key）'}
+            </Text>
+          </View>
+          <Text style={styles.rowValue}>{exporting ? '…' : '导出'}</Text>
+        </Pressable>
+        <View style={styles.divider} />
+        <Pressable style={styles.listRow} onPress={controller.askDeleteAllData}>
+          <View style={styles.flex}>
+            <Text style={[styles.rowTitle, styles.danger]}>删除全部本地数据</Text>
+            <Text style={styles.rowSub}>清除对话、模型配置、本机密钥与登录令牌（二次确认，不可恢复）</Text>
+          </View>
+          <Text style={[styles.rowValue, styles.danger]}>删除</Text>
+        </Pressable>
+      </View>
+
+      <Card style={styles.privacyCard}>
+        <Text style={styles.privacyTitle}>隐私承诺</Text>
+        <Text style={styles.privacyText}>· 内置模型：请求发往 YAI 云并扣平台额度；自有模型：设备直连服务商，不经过 YAI 服务端。</Text>
+        <Text style={styles.privacyText}>· 本地模型（Ollama）：请求仅发往本机 / 局域网，不出局域网、不扣平台额度。</Text>
+        <Text style={styles.privacyText}>· 密钥只保存在本机 Keychain / Keystore；不进入日志、导出包、分享快照或云同步；不提供查看已保存明文 Key 的入口。</Text>
+        <Text style={styles.privacyText}>· 默认不用于训练；可随时导出或删除全部本地数据。</Text>
+      </Card>
+
+      <Card style={styles.aboutCard}>
+        <Text style={styles.aboutTitle}>YAI-Agent MVP v1.0</Text>
+        <Text style={styles.aboutText}>移动优先 · 内置两档模型 + 自带模型直连（BYOK）· 服务端接口：{controller.apiBaseUrl}</Text>
+        <Text style={styles.aboutText}>
+          已接入验证码登录、会话 / 消息同步、上传与文档问答、研究产物导出；应用内购买（IAP）与恢复购买待后续接入。
+        </Text>
+      </Card>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { gap: spacing.sm },
+  headRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
+  head: { gap: 4, flex: 1 },
+  launchButton: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  launchButtonText: { fontSize: 11, color: colors.primary, fontWeight: '600' },
+  eyebrow: { fontSize: 11, letterSpacing: 1.2, color: colors.primary, fontWeight: '700' },
+  title: { fontSize: 26, fontWeight: '700', color: colors.ink },
+  subtitle: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  profileRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: colors.white, fontSize: 18, fontWeight: '700' },
+  profileTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
+  profileSub: { fontSize: 12, color: colors.muted, marginTop: 2, lineHeight: 17 },
+  profileActions: { flexDirection: 'row', gap: spacing.sm },
+  planHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  planLabel: { fontSize: 11, color: colors.muted },
+  planName: { fontSize: 18, fontWeight: '700', color: colors.ink },
+  planSub: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  planHint: { fontSize: 11, color: colors.muted, lineHeight: 16 },
+  listCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  divider: { height: 1, backgroundColor: colors.border },
+  rowTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
+  rowSub: { fontSize: 11, color: colors.muted, marginTop: 2, lineHeight: 16 },
+  rowValue: { fontSize: 12, color: colors.primary, fontWeight: '600' },
+  danger: { color: colors.danger },
+  privacyCard: { marginTop: spacing.sm },
+  privacyTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },
+  privacyText: { fontSize: 12, color: colors.muted, lineHeight: 18 },
+  aboutCard: { marginTop: spacing.xs },
+  aboutTitle: { fontSize: 13, fontWeight: '700', color: colors.ink },
+  aboutText: { fontSize: 11, color: colors.muted, lineHeight: 17 },
+});

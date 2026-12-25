@@ -1,0 +1,114 @@
+# 移动端实现说明（Phase 2 第 4 项）
+
+> 配套文档：[ADR-0001 架构决策](./ADR-0001-architecture.md)、[实现边界说明](./IMPLEMENTATION-BOUNDARIES.md)、[ADR-0002 研究与文档管线](./ADR-0002-research-document-pipeline.md)。  
+> 范围：`apps/mobile` 完整 6 页面 + 登录页 + 浮层交互，适配验证码登录与现有 `@yai/shared` 契约；不改动 `packages/shared` 契约与 `apps/server` 行为。
+
+## 1. 页面、浮层与入口
+
+| 页面 / 浮层 | 文件 | 核心交互 |
+|------------|------|----------|
+| 启动 | `src/screens/LaunchScreen.tsx` | 当前模型卡（来源 / 额度 / 数据去向）、更换模型浮层、开始对话、配置自有模型、登录 / 我的入口 |
+| 登录 / 注册（支撑页） | `src/screens/LoginScreen.tsx` | 手机号 / 邮箱切换、获取验证码（倒计时 / 本地 `devCode` 提示）、6 位验证码校验、登录后执行被拦截的操作 |
+| 对话 | `src/screens/ChatScreen.tsx` | 智能体胶囊、模型胶囊、会话入口、上下文条、消息流（步骤 / 来源 / 产物 / 用量 / 标注）、停止 / 重试 / 重新生成 / 复制 / 导出、联网开关、文件上传与状态、错误动作 |
+| 智能体 | `src/screens/AgentsScreen.tsx` | 通用 / 研究 / 文档切换（独立会话、模型全局）、P1 写作禁用态、切换规则说明 |
+| 模型 | `src/screens/ModelsScreen.tsx` | 额度卡（计划 / 百分比 / 进度 / 偏低 / 耗尽）、内置两档、自有模型列表、删除（二次确认）、添加入口、BYOK 说明 |
+| 配置自有模型 | `src/screens/ConfigScreen.tsx` | 5 个服务商入口与自动预填、4 字段校验、Key 默认隐藏 / 显示切换、测试连接状态机、仅成功可保存、编辑已保存模型时不回显明文 Key |
+| 我的 | `src/screens/MeScreen.tsx` | 资料卡（登录 / 退出）、计划与额度、当前数据去向、导出我的数据、删除全部本地数据（二次确认）、隐私说明、启动页入口 |
+| 模型选择 / 智能体切换 / 升级 / 额度不足 / 会话浮层 | `src/components/sheets.tsx` | 底部浮层：模型选择、智能体切换、Pro 介绍（IAP 待接入，不扣费）、额度不足（使用自有模型 / 升级 Pro）、会话列表（新建 / 切换 / 清空 / 导出） |
+| 引用定位 / 产物预览 / 确认对话框 | `src/components/sheets.tsx`、`src/components/ui.tsx` | 文档引用按 `attachmentId + chunkId` 拉取真实原文分块；研究 / 文档产物预览与 MD / PDF 导出；二次确认对话框 |
+
+底部导航固定为：**对话 / 智能体 / 模型 / 我的**；启动页通过启动进入，也可从「我的 → 启动页」回到启动页。
+
+## 2. 交互与规则落地
+
+- **验证码登录**（适配 Phase 2 已加入的认证）：
+  - `POST /api/v1/auth/code` → `POST /api/v1/auth/verify`，令牌（access + refresh）与用户信息以 JSON 存入 Keychain / Keystore（`yai.auth.session`），不写 AsyncStorage。
+  - `ServerClient` 自动附带 `Authorization: Bearer`；遇到 401 先用 refresh token 轮换一次并重试，刷新失败清除本机会话并弹出登录页；`logout` 调用服务端后清除本机会话，不触发登录过期浮层。
+  - 游客可浏览启动 / 模型 / 智能体 / 我的；发送内置对话、上传文件、保存或切换自有模型、升级 Pro 前触发登录，登录成功后自动继续被拦截的操作。
+- **会话切换**：
+  - 每个智能体维护独立会话列表与当前会话；同一智能体可新建多个会话并在「会话」浮层切换、清空、导出；各智能体历史互不串上下文。
+  - 同一会话内切换模型只影响后续消息；旧消息保留原 `modelRef / modelName` 标注；有消息时插入系统提示「已切换到 X，上下文保留」。
+  - 生成中禁止切换模型 / 智能体 / 会话 / 清空 / 删除模型，提示先停止。
+- **自有模型配置、保存与删除**：
+  - 配置表单状态机：`idle → draft → testing → success / error`；编辑任一字段清除上次测试结果；测试中重复点击忽略；仅 `success` 可保存；保存失败保留草稿。
+  - 校验与测试使用 `@yai/shared` 的 `validateModelConfig` / `testByokConnection`（经设备端 `directClient.ts`）；错误定位到字段；测试超时不算成功。
+  - `apiKey` 只通过 `keyStore.ts` 写入 `expo-secure-store`（`yai.byok.key.<modelId>`）；模型元数据（白名单字段）存 AsyncStorage；不提供查看已保存明文 Key 的入口。
+  - 删除模型二次确认 → 删除元数据 + `deleteModelKey(modelId)`；若删除的是当前模型，回退 `builtin-fast`、保留上下文并插入「已删除自有模型，回退到 YAI 极速，上下文保留」；取消无任何副作用。
+- **对话与错误语义**：
+  - 内置模型：`POST /api/v1/chat/stream`，SSE 事件经 `ChatStreamEventSchema` 校验后按 `message.started → (step/delta/sources/artifact)* → usage → done` 渲染；`usage.quotaRemaining` 同步额度卡。
+  - 自有 / 本地模型：仅通用助手，通过 `streamByokChat` 设备直连（`expo/fetch`），不扣平台额度；失败只给「重试 / 编辑配置 / 切换内置模型」，绝不自动回退或扣费；切换内置前展示预估并要求确认。
+  - 研究 / 文档任务：当前模型为自有 / 本地时，发送前展示目标内置模型、预估额度与剩余额度，用户确认后才切换并发送。
+  - 停止 = abort 请求：保留已生成内容并标注「已停止生成」；停止后异步刷新额度；重新生成 / 重试复用原用户消息（不重复插入），仅在服务端已创建过该轮次（收到 `message.started`）时携带 `regenerateOf`。
+  - `402 QUOTA_EXHAUSTED` → 额度不足浮层（使用自有模型 / 升级 Pro）；`402 QUOTA_CONFIRM_REQUIRED` → 展示预估区间与余额，确认后带 `confirmEstimate: true` 重发；失败 / 拒答 / 停止标注按契约展示。
+- **文档助手**：
+  - 文件选择（`expo-document-picker`）→ 本机拦截格式与大小（PDF / Word / TXT，≤20MB）→ `POST /uploads/presign` → `PUT` 直传（不携带登录令牌）→ `POST /uploads/:id/complete` 索引。
+  - 文件状态：索引中 / 可用 / 失败；失败可重试 `complete` 或移除；本地无文件时直接引导添加，不发请求。
+  - 引用点击按 `attachmentId` + 分块 `id` 拉取真实原文分块并显示页码 / 段落；无依据拒答按 `refused` 展示且显示实际消耗。
+- **研究助手**：步骤、≥5 来源（标题 / 域名 / 关键信息 / 链接）、正文引用、产物卡片；产物可预览并导出 MD / PDF（`POST /artifacts/:id/export`，写入缓存后调用系统分享）。
+- **额度展示**：启动页、对话上下文条、消息底部实扣、模型页与我的页额度卡保持一致；≤20% 提示偏低，耗尽阻断发送。
+- **数据导出与删除**：
+  - 导出：生成 JSON 包（账号、当前模型、模型元数据、额度快照、各智能体会话 / 消息 / 产物内容、文档摘要），逐字段白名单构造，**永不含 `apiKey`**；优先系统分享，不可用时复制到剪贴板。
+  - 删除全部本地数据：二次确认 → 逐个删除自有模型 Key → 服务端登出并清本机会话令牌 → 清除 AsyncStorage → 重置状态回到启动页。
+- **隐私与数据去向**：上下文条与「我的」始终显示内置 → YAI 云 / 自有 → 服务商域名 / 本地 → 本机或局域网，并说明默认不用于训练。
+
+## 3. 数据存储边界
+
+| 数据 | 存储位置 | 说明 |
+|------|----------|------|
+| `apiKey` | `expo-secure-store`（`yai.byok.key.<modelId>`） | 仅 Keychain / Keystore；不进 AsyncStorage、状态树、导出包、日志、服务端请求 |
+| 登录会话令牌 | `expo-secure-store`（`yai.auth.session`） | 仅本机安全存储；删除全部本地数据 / 退出登录时清除 |
+| 模型元数据 / 会话 / 消息 / 文档摘要 / 偏好 | AsyncStorage（`yai.mobile.state.v1`） | 保存前经 `normalizeState` 白名单归一化，持久化文本中不出现 `apiKey` |
+| 导出文件 / 产物文件 | `Paths.cache` | 临时导出后调用系统分享；不写入云端 |
+
+## 4. 模块结构
+
+```
+apps/mobile/
+├── App.tsx                         # 根组件：启动加载、页面切换、底部导航、浮层与对话框挂载
+├── src/
+│   ├── api/serverClient.ts         # REST + SSE 客户端（Bearer / 401 refresh / strict 校验 / 错误信封）
+│   ├── api/errors.ts               # ApiError 与统一错误信封解析
+│   ├── core/                       # 纯逻辑（无 RN / Expo 依赖，单测覆盖）
+│   │   ├── state.ts                # 状态初始化 / 归一化、会话 / 消息、模型切换与删除、SSE 事件归约、重新生成准备
+│   │   ├── models.ts / quota.ts / format.ts / attachments.ts / authSession.ts / export.ts / history.ts / ids.ts
+│   ├── hooks/useAppController.ts   # 应用控制器：状态 + API + 流式 + 附件上传 + 导出 / 删除 + 浮层
+│   ├── security/                   # keyStore.ts（Key）/ sessionStore.ts（登录令牌）
+│   ├── storage/localStore.ts       # AsyncStorage 本机持久化
+│   ├── services/                   # 附件选择 / 文本与二进制分享
+│   ├── providers/directClient.ts   # BYOK 设备端直连（沿用）
+│   ├── components/                 # ui.tsx / sheets.tsx / MessageItem.tsx / MarkdownText.tsx
+│   └── screens/                    # Launch / Chat / Agents / Models / Config / Me / Login
+└── test/                           # vitest 单测（core 19 个 + serverClient 17 个）
+```
+
+## 5. 验证情况（2026-12-25）
+
+**已执行并通过：**
+
+- `pnpm --filter @yai/mobile typecheck`：`tsc --noEmit` 通过。
+- `pnpm --filter @yai/mobile test`：**36 个单测通过**（`core.test.ts` 19 个 + `serverClient.test.ts` 17 个）：
+  - 状态核心：每智能体独立会话、多会话新建 / 切换 / 清空、同会话切换模型系统提示与旧标注、SSE 事件顺序与额度同步、停止 / 拒答 / 失败、重新生成不重复用户消息（含发送前失败不携带 `regenerateOf`）、删除模型回退与提示、持久化归一化 / 脱敏（剔除 `apiKey` 与未知字段）、导出包不含明文 Key 且含产物内容、文档校验、登录会话解析、额度 helper、历史构造。
+  - API 客户端：验证码登录与 session 保存、strict 校验拦截非法入参、429 限流信封、401 refresh 轮换重试、refresh 失败清会话回调、登出、SSE 事件顺序与契约校验、402 额度错误信封、abort 返回已停止、上传 presign / 直传不带登录令牌 / host 改写 / complete、文档列表与详情、产物导出与 UTF-8 文件名。
+- `npx expo export --platform ios|android`：Metro 分别为 iOS（771 modules）与 Android（769 modules）成功产出 bundle，说明 JS/TS 依赖与组件树可被 Expo 正常打包。
+- **真实服务端联调冒烟**（服务端 `buildApp` + 内存仓储，无需 PostgreSQL；使用移动端 `ServerClient` + Node `fetch`）：
+  - 验证码登录 → `GET /quota` → 通用对话 SSE → 上传 TXT（presign / PUT / complete，4 分块）→ 文档问答（真实段落引用 + `GET /documents/:id` 分块定位）→ 研究任务（6 个来源 + 产物）→ 导出 MD（2498 字节）与 PDF（`%PDF-`，100110 字节）→ 额度同步 → 登出后 401 全链路通过。
+
+**未执行 / 受环境限制：**
+
+- 本环境无 iOS / Android 模拟器与真机，**未进行真机 / 模拟器 UI 交互验收**；以下原生能力仅通过类型检查与打包验证，未在设备运行时实测：
+  - Keychain / Keystore（`expo-secure-store`）真实读写与删除；
+  - 系统文件选择器、文件字节读取（`expo-document-picker` + `expo-file-system`）；
+  - 系统分享 / 剪贴板（`expo-sharing` / `expo-clipboard`）；
+  - `expo/fetch` 在原生环境的流式中止行为（`@yai/shared` 已用注入 fetch 单测覆盖逻辑，服务端 SSE abort 已有单测）；
+  - Android 局域网明文流量配置（上线前需 network security config 限定私有网段）；
+  - 真实服务端 PostgreSQL 环境下的移动端联调（服务端 Postgres 集成测试另见边界文档）。
+
+## 6. 遗留问题与后续
+
+1. **会话云同步拉取接口缺失**：移动端已按 `sessionId` 随对话同步到服务端并落库，但服务端尚未提供 `GET/PATCH/DELETE /api/v1/sessions`、`/sessions/:id/messages` 与分享列表 / 额度流水 / 订阅接口，因此跨设备历史恢复、云端会话管理与额度流水 UI 暂未接入；当前历史为「本机持久化 + 对话写入云端」。
+2. **游客额度限制**：服务端尚未实现「游客 1 次内置对话」；当前服务端所有对话接口要求登录，移动端因此以登录作为发送前置（登录页为支撑页）。
+3. **IAP**：Pro 升级浮层已展示价格与权益并明确标注未接入；收据校验、恢复购买、Pro 额度更新待 Phase 2 第 5 项。
+4. **分享**：消息级「生成只读分享链接 / 图片」UI 未实现（服务端分享接口与 Web 只读页已就绪）；`hideAttachments` 等开关待补。
+5. **附件删除**：服务端暂无删除附件接口；移动端「移除」仅从当前会话文件范围移除，不删除服务端文件对象。
+6. **原生运行时验证**：需在模拟器 / 真机补 AC-A01~A05、B01~B08、C01~C02、C04 的逐条验收，重点确认 Keychain / Keystore、文件选择与分享、原生流式停止与弱网错误提示。
+7. **样式与可访问性**：当前为功能完整的最小视觉实现，未做完整动效、深色模式与逐控件无障碍标签。

@@ -1,0 +1,1332 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { fetch as expoFetch } from 'expo/fetch';
+import {
+  ByokError,
+  ERROR_CODES,
+  MAX_UPLOAD_BYTES,
+  getAgent,
+  getBuiltinModel,
+  getProviderPreset,
+  normalizeBaseUrl,
+  type AgentId,
+  type Artifact,
+  type AuthCodeRequest,
+  type AuthCodeResponse,
+  type AuthSessionResponse,
+  type AuthVerifyRequest,
+  type BuiltinChatRequest,
+  type BuiltinModelId,
+  type ChatStreamEvent,
+  type CustomModelMeta,
+  type DocumentDetailResponse,
+  type DocumentSummary,
+  type ErrorAction,
+  type FetchLike,
+  type ModelRef,
+  type ProviderId,
+  type Source,
+} from '@yai/shared';
+import { API_BASE_URL } from '../config/api';
+import { ApiError, isAbortError } from '../api/errors';
+import { ServerClient, type AuthStore } from '../api/serverClient';
+import { validatePickedDocument } from '../core/attachments';
+import { buildConversationMarkdown, buildExportBundle, serializeExportBundle } from '../core/export';
+import { buildByokHistory } from '../core/history';
+import { createId } from '../core/ids';
+import { agentDefaultBuiltinId, resolveModel, sameModelRef } from '../core/models';
+import {
+  builtinEstimate,
+  formatEstimate,
+  parseQuotaErrorDetails,
+  quotaConfirmMessage,
+  type QuotaErrorDetails,
+} from '../core/quota';
+import {
+  addCustomModel as addCustomModelState,
+  appendMessageDelta,
+  appendUserMessage,
+  applyStreamEvent,
+  attachDocument as attachDocumentState,
+  beginAssistantMessage,
+  buildChatHistory,
+  clearServerSessionBindings,
+  clearSessionMessages as clearSessionMessagesState,
+  createSession as createSessionState,
+  deleteCustomModel as deleteCustomModelState,
+  failAssistantMessage,
+  finishAssistantMessage,
+  getCurrentSession,
+  getSession,
+  prepareRegenerate,
+  removeDocument as removeDocumentState,
+  resetLocalState,
+  selectAgent as selectAgentState,
+  selectModel as selectModelState,
+  setQuota,
+  setSessionServerSessionId,
+  setWebSearchEnabled,
+  switchSession as switchSessionState,
+} from '../core/state';
+import type { AppState, ChatError, ChatMessageItem } from '../core/types';
+import { newServerSessionId } from '../core/ids';
+import { deleteModelKey, loadModelKey, saveModelKey } from '../security/keyStore';
+import { loadAuthSession, saveAuthSession } from '../security/sessionStore';
+import { pickedDocumentSize, pickDocumentAsset, readPickedDocumentBytes } from '../services/attachmentService';
+import { copyText, shareBytesExport, shareTextExport } from '../services/shareService';
+import { clearAppState, loadAppState, saveAppState } from '../storage/localStore';
+import { streamChatOnDevice } from '../providers/directClient';
+
+export type ScreenName = 'launch' | 'chat' | 'agents' | 'models' | 'me';
+
+export type SheetState =
+  | { type: 'model'; returnTo?: ScreenName }
+  | { type: 'agent' }
+  | { type: 'upgrade' }
+  | { type: 'quota'; details?: QuotaErrorDetails }
+  | { type: 'sessions' }
+  | null;
+
+export interface ConfirmState {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+  onConfirm: () => void | Promise<void>;
+}
+
+export interface ToastState {
+  id: number;
+  message: string;
+  kind: 'ok' | 'warn';
+}
+
+export interface SaveCustomModelInput {
+  id?: string;
+  providerId: ProviderId;
+  name: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+export interface AppController {
+  hydrated: boolean;
+  state: AppState;
+  auth: AuthSessionResponse | null;
+  screen: ScreenName;
+  sheet: SheetState;
+  configTarget: { modelId?: string } | null;
+  login: { reason?: string } | null;
+  confirm: ConfirmState | null;
+  confirmBusy: boolean;
+  sourceDetail: Source | null;
+  artifactPreview: Artifact | null;
+  toast: ToastState | null;
+  streaming: boolean;
+  uploading: boolean;
+  exporting: boolean;
+  apiBaseUrl: string;
+  navigate: (screen: ScreenName) => void;
+  openSheet: (sheet: SheetState) => void;
+  closeSheet: () => void;
+  openConfig: (modelId?: string) => void;
+  closeConfig: () => void;
+  openLogin: (reason?: string) => void;
+  closeLogin: () => void;
+  onLoginSuccess: (session: AuthSessionResponse) => void;
+  requestLoginCode: (input: AuthCodeRequest) => Promise<AuthCodeResponse>;
+  verifyLoginCode: (input: AuthVerifyRequest) => Promise<AuthSessionResponse>;
+  logout: () => Promise<void>;
+  showToast: (message: string, kind?: 'ok' | 'warn') => void;
+  closeConfirm: () => void;
+  acceptConfirm: () => Promise<void>;
+  openSourceDetail: (source: Source) => void;
+  closeSourceDetail: () => void;
+  openArtifactPreview: (artifact: Artifact) => void;
+  closeArtifactPreview: () => void;
+  selectModel: (ref: ModelRef) => void;
+  selectAgent: (agentId: AgentId) => void;
+  askSelectP1: () => void;
+  createNewSession: () => void;
+  switchSession: (sessionId: string) => void;
+  askClearCurrentSession: () => void;
+  exportConversation: () => void;
+  toggleWebSearch: () => void;
+  send: (text: string) => void;
+  stop: () => void;
+  regenerate: (messageId: string) => void;
+  retry: (message: ChatMessageItem) => void;
+  handleErrorAction: (action: ErrorAction, message: ChatMessageItem) => void;
+  copyMessage: (text: string) => void;
+  exportMessage: (text: string) => void;
+  pickAndUploadDocument: () => void;
+  retryDocument: (document: DocumentSummary) => void;
+  removeSessionDocument: (documentId: string) => void;
+  loadDocumentDetail: (attachmentId: string) => Promise<DocumentDetailResponse>;
+  saveCustomModel: (input: SaveCustomModelInput) => Promise<void>;
+  deleteCustomModel: (modelId: string) => void;
+  exportAllData: () => Promise<void>;
+  askDeleteAllData: () => void;
+  exportArtifactFile: (artifact: Artifact, format: 'md' | 'pdf') => Promise<{ fileName: string; mode: 'shared' | 'saved' }>;
+}
+
+const serverFetch = expoFetch as unknown as FetchLike;
+
+function dateStamp(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function chatErrorFromApi(error: ApiError, fallbackActions?: ErrorAction[]): ChatError {
+  return {
+    code: error.code,
+    message: error.message,
+    retryable: error.retryable,
+    actions: error.actions ?? fallbackActions ?? ['retry'],
+  };
+}
+
+function chatErrorFromByok(error: unknown): ChatError {
+  if (error instanceof ByokError) {
+    return {
+      code: error.code,
+      message: error.message,
+      retryable: error.retryable,
+      actions: ['retry', 'edit_config', 'switch_builtin'],
+    };
+  }
+  const message = error instanceof Error ? error.message : '自有模型请求失败，请重试';
+  return { code: 'UPSTREAM', message, retryable: true, actions: ['retry', 'edit_config', 'switch_builtin'] };
+}
+
+export function useAppController(): AppController {
+  const [hydrated, setHydrated] = useState(false);
+  const [state, setState] = useState<AppState>(() => resetLocalState());
+  const stateRef = useRef(state);
+  const [auth, setAuth] = useState<AuthSessionResponse | null>(null);
+  const authRef = useRef<AuthSessionResponse | null>(null);
+  const [screen, setScreen] = useState<ScreenName>('launch');
+  const [sheet, setSheet] = useState<SheetState>(null);
+  const [configTarget, setConfigTarget] = useState<{ modelId?: string } | null>(null);
+  const [login, setLogin] = useState<{ reason?: string } | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [sourceDetail, setSourceDetail] = useState<Source | null>(null);
+  const [artifactPreview, setArtifactPreview] = useState<Artifact | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const streamingRef = useRef<{ sessionId: string; messageId: string; controller: AbortController } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadingRef = useRef(false);
+  const [exporting, setExporting] = useState(false);
+  const pendingAuthActionRef = useRef<null | (() => void | Promise<void>)>(null);
+
+  const updateState = useCallback((updater: (current: AppState) => AppState): AppState => {
+    const next = updater(stateRef.current);
+    stateRef.current = next;
+    setState(next);
+    return next;
+  }, []);
+
+  const showToast = useCallback((message: string, kind: 'ok' | 'warn' = 'ok') => {
+    setToast({ id: Date.now() + Math.random(), message, kind });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const authStore = useMemo<AuthStore>(
+    () => ({
+      getSession: () => authRef.current,
+      setSession: (next) => {
+        authRef.current = next;
+        setAuth(next);
+        void saveAuthSession(next).catch(() => undefined);
+      },
+    }),
+    [],
+  );
+
+  const client = useMemo(
+    () =>
+      new ServerClient({
+        baseUrl: API_BASE_URL,
+        fetchImpl: serverFetch,
+        auth: authStore,
+        onAuthCleared: () => {
+          authRef.current = null;
+          setAuth(null);
+          setLogin({ reason: '登录已过期，请重新登录' });
+        },
+      }),
+    [authStore],
+  );
+
+  const refreshQuota = useCallback(async () => {
+    if (!authRef.current) return;
+    try {
+      const quota = await client.getQuota();
+      updateState((current) => setQuota(current, quota));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) return;
+    }
+  }, [client, updateState]);
+
+  // 启动时恢复本机数据与会话令牌
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [savedState, savedAuth] = await Promise.all([loadAppState(), loadAuthSession()]);
+      if (cancelled) return;
+      authRef.current = savedAuth;
+      setAuth(savedAuth);
+      stateRef.current = savedState;
+      setState(savedState);
+      setHydrated(true);
+      if (savedAuth) void refreshQuota();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshQuota]);
+
+  // 本机数据持久化（防抖；只保存白名单归一化后的安全字段）
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = setTimeout(() => {
+      void saveAppState(state).catch(() => undefined);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [state, hydrated]);
+
+  function requireLogin(reason: string, action?: () => void | Promise<void>): boolean {
+    if (authRef.current) return true;
+    pendingAuthActionRef.current = action ?? null;
+    setLogin({ reason });
+    return false;
+  }
+
+  function navigate(next: ScreenName) {
+    setScreen(next);
+    setSheet(null);
+    if ((next === 'models' || next === 'me') && authRef.current) void refreshQuota();
+  }
+
+  function openSheet(next: SheetState) {
+    if (streamingRef.current && (next?.type === 'model' || next?.type === 'agent' || next?.type === 'sessions')) {
+      showToast('正在生成中，先停止再切换', 'warn');
+      return;
+    }
+    setSheet(next);
+  }
+
+  function closeSheet() {
+    setSheet(null);
+  }
+
+  function openConfig(modelId?: string) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再配置', 'warn');
+      return;
+    }
+    const open = () => {
+      setSheet(null);
+      setConfigTarget(modelId ? { modelId } : {});
+    };
+    if (!requireLogin('登录后配置自有模型；密钥只保存在本机', open)) return;
+    open();
+  }
+
+  function closeConfig() {
+    setConfigTarget(null);
+  }
+
+  function openLogin(reason?: string) {
+    pendingAuthActionRef.current = null;
+    setLogin(reason ? { reason } : {});
+  }
+
+  function closeLogin() {
+    pendingAuthActionRef.current = null;
+    setLogin(null);
+  }
+
+  function onLoginSuccess(session: AuthSessionResponse) {
+    authRef.current = session;
+    setAuth(session);
+    setLogin(null);
+    void refreshQuota();
+    const pending = pendingAuthActionRef.current;
+    pendingAuthActionRef.current = null;
+    if (pending) {
+      Promise.resolve(pending()).catch((error: unknown) => {
+        showToast(error instanceof Error ? error.message : '操作失败，请重试', 'warn');
+      });
+    }
+  }
+
+  async function requestLoginCode(input: AuthCodeRequest): Promise<AuthCodeResponse> {
+    return client.requestCode(input);
+  }
+
+  async function verifyLoginCode(input: AuthVerifyRequest): Promise<AuthSessionResponse> {
+    const session = await client.verify(input);
+    onLoginSuccess(session);
+    return session;
+  }
+
+  async function logout() {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再退出登录', 'warn');
+      return;
+    }
+    await client.logout();
+    authRef.current = null;
+    setAuth(null);
+    updateState((current) => clearServerSessionBindings(setQuota(current, null)));
+    showToast('已退出登录');
+  }
+
+  function closeConfirm() {
+    if (!confirmBusy) setConfirm(null);
+  }
+
+  async function acceptConfirm() {
+    const current = confirm;
+    if (!current) return;
+    setConfirmBusy(true);
+    setConfirm(null);
+    try {
+      await current.onConfirm();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '操作失败，请重试', 'warn');
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  function selectModel(ref: ModelRef) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再切换', 'warn');
+      return;
+    }
+    const current = stateRef.current;
+    const resolved = resolveModel(current, ref);
+    if (resolved.source !== 'builtin') {
+      if (!requireLogin('登录后可使用自有模型', () => selectModel(ref))) return;
+    }
+    if (sameModelRef(current.currentModel, resolved.ref)) {
+      setSheet(null);
+      return;
+    }
+    updateState((latest) => selectModelState(latest, resolved.ref));
+    setSheet(null);
+    showToast(`已切换为 ${resolved.name}`);
+  }
+
+  function selectAgent(agentId: AgentId) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再切换', 'warn');
+      return;
+    }
+    const agent = getAgent(agentId);
+    updateState((current) => selectAgentState(current, agentId));
+    setSheet(null);
+    setScreen('chat');
+    showToast(`已切换到 ${agent.name}`);
+  }
+
+  function askSelectP1() {
+    showToast('写作助手在 P1 规划中，暂不可用', 'warn');
+  }
+
+  function createNewSession() {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再新建会话', 'warn');
+      return;
+    }
+    updateState((current) => createSessionState(current, current.currentAgent).state);
+    setSheet(null);
+    showToast('已新建会话');
+  }
+
+  function switchSession(sessionId: string) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再切换会话', 'warn');
+      return;
+    }
+    updateState((current) => switchSessionState(current, current.currentAgent, sessionId));
+    setSheet(null);
+    showToast('已切换会话');
+  }
+
+  function askClearCurrentSession() {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再清空', 'warn');
+      return;
+    }
+    const session = getCurrentSession(stateRef.current);
+    const agent = getAgent(stateRef.current.currentAgent);
+    setSheet(null);
+    setConfirm({
+      title: '清空当前对话？',
+      message: `只清空「${agent.name}」当前会话的消息，其他会话与智能体不受影响。`,
+      confirmText: '清空对话',
+      danger: true,
+      onConfirm: () => {
+        updateState((current) => clearSessionMessagesState(current, session.id));
+        showToast('已清空当前对话');
+      },
+    });
+  }
+
+  async function exportConversation() {
+    const session = getCurrentSession(stateRef.current);
+    try {
+      const markdown = buildConversationMarkdown(session);
+      const result = await shareTextExport(`conversation-${dateStamp()}.md`, markdown, 'text/markdown');
+      showToast(result.mode === 'shared' ? '已导出当前对话（不含密钥）' : '对话已复制到剪贴板');
+    } catch {
+      showToast('导出失败，请重试', 'warn');
+    }
+  }
+
+  function toggleWebSearch() {
+    const agent = stateRef.current.currentAgent;
+    if (agent === 'research') {
+      showToast('研究助手默认开启联网');
+      return;
+    }
+    if (agent === 'document') {
+      showToast('文档助手基于已添加文件回答，不使用联网搜索');
+      return;
+    }
+    const next = !stateRef.current.webSearch.general;
+    updateState((current) => setWebSearchEnabled(current, 'general', next));
+    showToast(next ? '已开启联网搜索' : '已关闭联网搜索');
+  }
+
+  function stop() {
+    const active = streamingRef.current;
+    if (!active) return;
+    active.controller.abort();
+  }
+
+  function openQuotaConfirm(input: {
+    modelId: BuiltinModelId;
+    estimate?: { min: number; max: number };
+    remaining?: number | null;
+    onConfirm: () => void | Promise<void>;
+  }) {
+    const model = getBuiltinModel(input.modelId);
+    const remaining = input.remaining ?? stateRef.current.quota?.remaining ?? null;
+    setConfirm({
+      title: '确认本次额度消耗',
+      message: quotaConfirmMessage({
+        modelName: model.name,
+        estimate: input.estimate ?? model.estimate,
+        remaining,
+      }),
+      confirmText: '确认并继续',
+      onConfirm: input.onConfirm,
+    });
+  }
+
+  function requestSwitchBuiltinForTask(input: { text: string; replaceAssistantId?: string; attachmentIds?: string[] }) {
+    const current = stateRef.current;
+    const agent = current.currentAgent;
+    const targetId = agentDefaultBuiltinId(agent);
+    const target = getBuiltinModel(targetId);
+    const resolved = resolveModel(current, current.currentModel);
+    const remaining = current.quota?.remaining ?? null;
+    setConfirm({
+      title: '切换到内置模型？',
+      message: `${agent === 'research' ? '研究' : '文档'}任务由内置模型在 YAI 云执行。当前模型「${resolved.name}」将切换到 ${target.name}，预计消耗 ${formatEstimate(target.estimate)}${remaining !== null ? `，当前剩余 ${remaining} 点` : ''}。确认后发送。`,
+      confirmText: '切换并发送',
+      onConfirm: async () => {
+        updateState((latest) => selectModelState(latest, { source: 'builtin', id: targetId }));
+        showToast(`已切换到 ${target.name}`);
+        await performSend({ ...input, confirmEstimate: true });
+      },
+    });
+  }
+
+  function requestSwitchBuiltinForFiles(action: () => void | Promise<void>, title = '切换到内置模型使用文件？') {
+    const current = stateRef.current;
+    const targetId = agentDefaultBuiltinId(current.currentAgent);
+    const target = getBuiltinModel(targetId);
+    const resolved = resolveModel(current, current.currentModel);
+    const remaining = current.quota?.remaining ?? null;
+    setConfirm({
+      title,
+      message: `当前模型「${resolved.name}」P0 仅支持文本对话，不支持图片 / 文件。将切换到 ${target.name}（预计消耗 ${formatEstimate(target.estimate)}${remaining !== null ? `，当前剩余 ${remaining} 点` : ''}）。`,
+      confirmText: '切换并继续',
+      onConfirm: async () => {
+        updateState((latest) => selectModelState(latest, { source: 'builtin', id: targetId }));
+        showToast(`已切换到 ${target.name}`);
+        await action();
+      },
+    });
+  }
+
+  function send(text: string) {
+    const prompt = text.trim();
+    if (!prompt) {
+      showToast('先输入一个问题', 'warn');
+      return;
+    }
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止当前回答', 'warn');
+      return;
+    }
+    if (!requireLogin('登录后即可发送并同步会话', () => performSend({ text: prompt }))) return;
+    void performSend({ text: prompt });
+  }
+
+  function regenerate(messageId: string) {
+    if (streamingRef.current) {
+      showToast('正在生成中', 'warn');
+      return;
+    }
+    void performSend({ text: '', replaceAssistantId: messageId });
+  }
+
+  function retry(message: ChatMessageItem) {
+    if (streamingRef.current) {
+      showToast('正在生成中', 'warn');
+      return;
+    }
+    if (message.error?.code === ERROR_CODES.QUOTA_EXHAUSTED) {
+      setSheet({ type: 'quota' });
+      return;
+    }
+    if (message.error?.code === ERROR_CODES.QUOTA_CONFIRM_REQUIRED) {
+      const current = stateRef.current;
+      const resolved = resolveModel(current, current.currentModel);
+      const modelId: BuiltinModelId = resolved.builtinId ?? agentDefaultBuiltinId(current.currentAgent);
+      openQuotaConfirm({
+        modelId,
+        estimate: builtinEstimate(modelId),
+        remaining: current.quota?.remaining ?? null,
+        onConfirm: () => performSend({ text: '', replaceAssistantId: message.id, confirmEstimate: true }),
+      });
+      return;
+    }
+    void performSend({ text: '', replaceAssistantId: message.id });
+  }
+
+  function handleErrorAction(action: ErrorAction, message: ChatMessageItem) {
+    switch (action) {
+      case 'retry':
+        retry(message);
+        return;
+      case 'edit_config': {
+        const ref = message.modelRef;
+        openConfig(ref && (ref.source === 'custom' || ref.source === 'local') ? ref.id : undefined);
+        return;
+      }
+      case 'switch_builtin': {
+        const current = stateRef.current;
+        const targetId = agentDefaultBuiltinId(current.currentAgent);
+        const target = getBuiltinModel(targetId);
+        const remaining = current.quota?.remaining ?? null;
+        setConfirm({
+          title: '切换到内置模型？',
+          message: `将显式切换到 ${target.name}，预计消耗 ${formatEstimate(target.estimate)}${remaining !== null ? `，当前剩余 ${remaining} 点` : ''}。不会自动发送或扣费；切换后可在失败消息上点击「重试」。`,
+          confirmText: '切换内置模型',
+          onConfirm: () => {
+            updateState((latest) => selectModelState(latest, { source: 'builtin', id: targetId }));
+            showToast(`已切换到 ${target.name}，可在原消息上重试`);
+          },
+        });
+        return;
+      }
+      case 'use_own_model':
+        setSheet(null);
+        if (stateRef.current.customModels.length > 0) setSheet({ type: 'model' });
+        else openConfig();
+        return;
+      case 'upgrade_pro':
+        setSheet({ type: 'upgrade' });
+        return;
+      case 'confirm_estimate':
+        retry(message);
+        return;
+      case 'add_files':
+        pickAndUploadDocument();
+        return;
+      default:
+        return;
+    }
+  }
+
+  async function performBuiltinSend(
+    input: {
+      text: string;
+      replaceAssistantId?: string;
+      reuseUserMessage?: boolean;
+      regenerateOf?: string;
+      confirmEstimate?: boolean;
+    },
+    defaultAttachmentIds: string[],
+    modelId: BuiltinModelId,
+  ) {
+    const initialSession = getCurrentSession(stateRef.current);
+    if (!initialSession) return;
+    let text = input.text;
+    let attachmentIds = defaultAttachmentIds;
+    let regenerateOf = input.regenerateOf;
+    let reuseUserMessage = input.reuseUserMessage ?? false;
+
+    if (input.replaceAssistantId) {
+      const prep = prepareRegenerate(stateRef.current, initialSession.id, input.replaceAssistantId);
+      if (!prep) return;
+      updateState(() => prep.state);
+      text = prep.prompt;
+      attachmentIds = prep.attachmentIds ?? attachmentIds;
+      regenerateOf = prep.regenerateOf;
+      reuseUserMessage = true;
+    }
+
+    if (!reuseUserMessage) {
+      const appended = appendUserMessage(stateRef.current, initialSession.id, {
+        text,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      });
+      updateState(() => appended.state);
+    }
+
+    const session = getSession(stateRef.current, initialSession.id);
+    if (!session) return;
+    const history = buildChatHistory(stateRef.current, session.id);
+    if (history.length === 0) {
+      showToast('请先输入内容', 'warn');
+      return;
+    }
+
+    let serverSessionId = session.serverSessionId;
+    if (!serverSessionId) {
+      serverSessionId = newServerSessionId();
+      const sid = serverSessionId;
+      updateState((current) => setSessionServerSessionId(current, session.id, sid));
+    }
+
+    const began = beginAssistantMessage(stateRef.current, session.id, {
+      modelRef: { source: 'builtin', id: modelId },
+      modelSource: 'builtin',
+    });
+    updateState(() => began.state);
+
+    const controller = new AbortController();
+    streamingRef.current = { sessionId: session.id, messageId: began.messageId, controller };
+    setStreaming(true);
+
+    const agentId = session.agentId;
+    const webSearch =
+      agentId === 'research' ? true : agentId === 'general' ? stateRef.current.webSearch.general : undefined;
+    const request: BuiltinChatRequest = {
+      sessionId: serverSessionId,
+      agentId,
+      modelId,
+      messages: history,
+      ...(webSearch ? { webSearch: true } : {}),
+      ...(agentId !== 'research' && attachmentIds.length > 0 ? { attachmentIds } : {}),
+      ...(input.confirmEstimate ? { confirmEstimate: true } : {}),
+      ...(regenerateOf ? { regenerateOf } : {}),
+    };
+
+    try {
+      let result: { aborted: boolean } | null = null;
+      let retrySessionId = serverSessionId;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const attemptRequest = attempt === 0 ? request : { ...request, sessionId: retrySessionId };
+        try {
+          result = await client.streamChat(attemptRequest, {
+            signal: controller.signal,
+            onEvent: (event: ChatStreamEvent) => {
+              updateState((current) => applyStreamEvent(current, session.id, began.messageId, event));
+            },
+          });
+          break;
+        } catch (streamError) {
+          // 切换账号后旧的服务端会话 id 可能不属于当前用户：换新会话 id 重试一次
+          if (
+            attempt === 0 &&
+            streamError instanceof ApiError &&
+            streamError.code === ERROR_CODES.NOT_FOUND &&
+            !controller.signal.aborted
+          ) {
+            retrySessionId = newServerSessionId();
+            updateState((current) => setSessionServerSessionId(current, session.id, retrySessionId));
+            continue;
+          }
+          throw streamError;
+        }
+      }
+      if (!result) throw new ApiError(ERROR_CODES.INTERNAL_ERROR, '发送失败，请重试', { status: 500 });
+      if (result.aborted) {
+        updateState((current) =>
+          finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stopped' }),
+        );
+        showToast('已停止生成，保留已生成内容');
+        setTimeout(() => void refreshQuota(), 600);
+      } else {
+        const finalMessage = getSession(stateRef.current, session.id)?.messages.find((m) => m.id === began.messageId);
+        if (finalMessage?.status === 'streaming') {
+          updateState((current) =>
+            finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stop' }),
+          );
+        }
+        void refreshQuota();
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        updateState((current) =>
+          finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stopped' }),
+        );
+        showToast('已停止生成，保留已生成内容');
+        setTimeout(() => void refreshQuota(), 600);
+      } else if (error instanceof ApiError) {
+        if (error.code === ERROR_CODES.QUOTA_CONFIRM_REQUIRED) {
+          const details = parseQuotaErrorDetails(error.details);
+          const chatError = chatErrorFromApi(error, ['confirm_estimate', 'use_own_model', 'upgrade_pro']);
+          updateState((current) => failAssistantMessage(current, session.id, began.messageId, chatError));
+          openQuotaConfirm({
+            modelId,
+            ...(details.estimate ? { estimate: details.estimate } : {}),
+            remaining: details.remaining ?? stateRef.current.quota?.remaining ?? null,
+            onConfirm: () =>
+              performSend({
+                text: '',
+                replaceAssistantId: began.messageId,
+                confirmEstimate: true,
+                attachmentIds,
+              }),
+          });
+        } else if (error.code === ERROR_CODES.QUOTA_EXHAUSTED) {
+          const details = parseQuotaErrorDetails(error.details);
+          const chatError = chatErrorFromApi(error, ['use_own_model', 'upgrade_pro']);
+          updateState((current) => failAssistantMessage(current, session.id, began.messageId, chatError));
+          setSheet({ type: 'quota', details });
+          showToast('内置额度不足，请切换自有模型或升级 Pro', 'warn');
+        } else {
+          const chatError = chatErrorFromApi(error);
+          updateState((current) => failAssistantMessage(current, session.id, began.messageId, chatError));
+          showToast(error.message, 'warn');
+        }
+      } else {
+        const message = error instanceof Error ? error.message : '发送失败，请重试';
+        updateState((current) =>
+          failAssistantMessage(current, session.id, began.messageId, {
+            code: 'NETWORK',
+            message,
+            retryable: true,
+            actions: ['retry'],
+          }),
+        );
+        showToast(message, 'warn');
+      }
+    } finally {
+      if (streamingRef.current?.messageId === began.messageId) {
+        streamingRef.current = null;
+        setStreaming(false);
+      }
+    }
+  }
+
+  async function performByokSend(
+    input: {
+      text: string;
+      replaceAssistantId?: string;
+      reuseUserMessage?: boolean;
+      confirmEstimate?: boolean;
+    },
+    defaultAttachmentIds: string[],
+  ) {
+    const resolvedNow = resolveModel(stateRef.current, stateRef.current.currentModel);
+    if (resolvedNow.source === 'builtin') {
+      await performBuiltinSend(input, defaultAttachmentIds, resolvedNow.builtinId ?? 'builtin-fast');
+      return;
+    }
+    const meta = resolvedNow.meta;
+    if (!meta) return;
+
+    const initialSession = getCurrentSession(stateRef.current);
+    if (!initialSession) return;
+    let text = input.text;
+    let attachmentIds = defaultAttachmentIds;
+    let reuseUserMessage = input.reuseUserMessage ?? false;
+    if (input.replaceAssistantId) {
+      const prep = prepareRegenerate(stateRef.current, initialSession.id, input.replaceAssistantId);
+      if (!prep) return;
+      updateState(() => prep.state);
+      text = prep.prompt;
+      attachmentIds = prep.attachmentIds ?? attachmentIds;
+      reuseUserMessage = true;
+    }
+    if (!reuseUserMessage) {
+      const appended = appendUserMessage(stateRef.current, initialSession.id, {
+        text,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      });
+      updateState(() => appended.state);
+    }
+    const session = getSession(stateRef.current, initialSession.id);
+    if (!session) return;
+    const history = buildByokHistory(stateRef.current, session.id);
+    if (history.length === 0) {
+      showToast('请先输入内容', 'warn');
+      return;
+    }
+
+    const began = beginAssistantMessage(stateRef.current, session.id, {
+      modelRef: { source: meta.source, id: meta.id },
+      modelName: meta.name,
+      modelSource: meta.source,
+    });
+    updateState(() => began.state);
+
+    const controller = new AbortController();
+    streamingRef.current = { sessionId: session.id, messageId: began.messageId, controller };
+    setStreaming(true);
+
+    let apiKey = '';
+    try {
+      apiKey = (await loadModelKey(meta.id)) ?? '';
+    } catch {
+      apiKey = '';
+    }
+    const preset = getProviderPreset(meta.providerId);
+    if (preset.keyRequired && !apiKey.trim()) {
+      const failure: ChatError = {
+        code: 'VALIDATION',
+        message: '缺少本机保存的 API Key，请编辑配置后重新测试并保存',
+        retryable: false,
+        actions: ['edit_config', 'switch_builtin'],
+      };
+      updateState((current) => failAssistantMessage(current, session.id, began.messageId, failure));
+      streamingRef.current = null;
+      setStreaming(false);
+      showToast(failure.message, 'warn');
+      return;
+    }
+
+    try {
+      await streamChatOnDevice(
+        {
+          providerId: meta.providerId,
+          name: meta.name,
+          baseUrl: meta.baseUrl,
+          model: meta.model,
+          apiKey,
+        },
+        history,
+        {
+          signal: controller.signal,
+          onDelta: (chunk) => {
+            updateState((current) => appendMessageDelta(current, session.id, began.messageId, chunk));
+          },
+        },
+      );
+      updateState((current) =>
+        finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stop' }),
+      );
+    } catch (error) {
+      if (isAbortError(error) || (error instanceof ByokError && error.code === 'ABORTED')) {
+        updateState((current) =>
+          finishAssistantMessage(current, session.id, began.messageId, { finishReason: 'stopped' }),
+        );
+        showToast('已停止生成，保留已生成内容');
+      } else {
+        const failure = chatErrorFromByok(error);
+        updateState((current) => failAssistantMessage(current, session.id, began.messageId, failure));
+        showToast(failure.message, 'warn');
+      }
+    } finally {
+      if (streamingRef.current?.messageId === began.messageId) {
+        streamingRef.current = null;
+        setStreaming(false);
+      }
+    }
+  }
+
+  async function performSend(input: {
+    text: string;
+    replaceAssistantId?: string;
+    reuseUserMessage?: boolean;
+    regenerateOf?: string;
+    confirmEstimate?: boolean;
+    attachmentIds?: string[];
+  }) {
+    const current = stateRef.current;
+    const session = getCurrentSession(current);
+    if (!session) return;
+    const agent = current.currentAgent;
+    const resolved = resolveModel(current, current.currentModel);
+    const sessionDocIds = session.documents.map((doc) => doc.id);
+    const readyDocIds = session.documents.filter((doc) => doc.status === 'ready').map((doc) => doc.id);
+    let attachmentIds =
+      input.attachmentIds ??
+      (agent === 'research' ? [] : agent === 'document' ? sessionDocIds : readyDocIds);
+
+    // 文档助手：本地没有文件时直接引导添加，避免服务端按未绑定附件扩大文件范围
+    if (agent === 'document' && !input.attachmentIds && attachmentIds.length === 0 && input.replaceAssistantId) {
+      const index = session.messages.findIndex((message) => message.id === input.replaceAssistantId);
+      for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+        const candidate = session.messages[cursor];
+        if (candidate?.role === 'user') {
+          attachmentIds = candidate.attachmentIds ?? [];
+          break;
+        }
+      }
+    }
+    if (agent === 'document' && attachmentIds.length === 0) {
+      showToast('请先添加 PDF / Word / TXT 文件后再提问', 'warn');
+      return;
+    }
+
+    // P0 边界：研究 / 文档任务必须由内置模型执行，进入前显式确认切换
+    if ((agent === 'research' || agent === 'document') && resolved.source !== 'builtin') {
+      requestSwitchBuiltinForTask({ ...input, attachmentIds });
+      return;
+    }
+    // P0 边界：自有 / 本地模型仅文本，携带文件时显式确认切换内置
+    if (resolved.source !== 'builtin' && attachmentIds.length > 0) {
+      requestSwitchBuiltinForFiles(() => performSend({ ...input, confirmEstimate: true, attachmentIds }));
+      return;
+    }
+    if (resolved.source === 'builtin') {
+      await performBuiltinSend(
+        input,
+        attachmentIds,
+        resolved.builtinId ?? agentDefaultBuiltinId(agent),
+      );
+    } else {
+      await performByokSend(input, attachmentIds);
+    }
+  }
+
+  function copyMessage(text: string) {
+    void copyText(text)
+      .then(() => showToast('已复制回答'))
+      .catch(() => showToast('复制失败', 'warn'));
+  }
+
+  async function exportMessage(text: string) {
+    try {
+      const result = await shareTextExport(`answer-${dateStamp()}.md`, text, 'text/markdown');
+      showToast(result.mode === 'shared' ? '已导出回答' : '回答已复制到剪贴板');
+    } catch {
+      showToast('导出失败，请重试', 'warn');
+    }
+  }
+
+  async function pickAndUploadDocumentInner() {
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
+    setUploading(true);
+    try {
+      const asset = await pickDocumentAsset();
+      if (!asset) return;
+      const declaredSize = await pickedDocumentSize(asset);
+      if (declaredSize > MAX_UPLOAD_BYTES) {
+        showToast('单个文件不能超过 20MB', 'warn');
+        return;
+      }
+      const bytes = await readPickedDocumentBytes(asset.uri);
+      const check = validatePickedDocument({
+        name: asset.name,
+        mimeType: asset.mimeType ?? null,
+        sizeBytes: bytes.length,
+      });
+      if (!check.ok) {
+        showToast(check.message, 'warn');
+        return;
+      }
+      const sessionId = getCurrentSession(stateRef.current).id;
+      const presign = await client.presignUpload({
+        name: asset.name,
+        mime: check.mime,
+        sizeBytes: bytes.length,
+      });
+      updateState((current) => attachDocumentState(current, sessionId, presign.attachment));
+      await client.uploadContent(presign, bytes);
+      try {
+        const completed = await client.completeUpload(presign.attachment.id);
+        updateState((current) => attachDocumentState(current, sessionId, completed.document));
+        showToast('文件已就绪，可以针对文件提问');
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : '索引失败，请重试';
+        updateState((current) =>
+          attachDocumentState(current, sessionId, {
+            ...presign.attachment,
+            status: 'failed',
+            error: reason,
+            updatedAt: new Date().toISOString(),
+          }),
+        );
+        showToast(reason, 'warn');
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '文件上传失败，请重试', 'warn');
+    } finally {
+      uploadingRef.current = false;
+      setUploading(false);
+    }
+  }
+
+  function pickAndUploadDocument() {
+    if (uploadingRef.current) return;
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再添加文件', 'warn');
+      return;
+    }
+    if (!requireLogin('登录后添加文件并索引', () => pickAndUploadDocumentInner())) return;
+    const current = stateRef.current;
+    if (current.currentAgent === 'research') {
+      showToast('研究助手不支持本地上传附件', 'warn');
+      return;
+    }
+    const resolved = resolveModel(current, current.currentModel);
+    if (resolved.source !== 'builtin') {
+      requestSwitchBuiltinForFiles(() => pickAndUploadDocumentInner());
+      return;
+    }
+    void pickAndUploadDocumentInner();
+  }
+
+  async function retryDocument(document: DocumentSummary) {
+    if (uploadingRef.current) return;
+    if (!authRef.current) {
+      requireLogin('登录后重试文件索引', () => retryDocument(document));
+      return;
+    }
+    uploadingRef.current = true;
+    setUploading(true);
+    try {
+      const sessionId = getCurrentSession(stateRef.current).id;
+      const completed = await client.completeUpload(document.id);
+      updateState((current) => attachDocumentState(current, sessionId, completed.document));
+      showToast('文件已重新索引并可用');
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : '索引失败，请重试';
+      const sessionId = getCurrentSession(stateRef.current).id;
+      updateState((current) =>
+        attachDocumentState(current, sessionId, {
+          ...document,
+          status: 'failed',
+          error: reason,
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+      showToast(reason, 'warn');
+    } finally {
+      uploadingRef.current = false;
+      setUploading(false);
+    }
+  }
+
+  function removeSessionDocument(documentId: string) {
+    const sessionId = getCurrentSession(stateRef.current).id;
+    updateState((current) => removeDocumentState(current, sessionId, documentId));
+    showToast('已从当前会话移除文件');
+  }
+
+  async function loadDocumentDetail(attachmentId: string): Promise<DocumentDetailResponse> {
+    return client.getDocument(attachmentId);
+  }
+
+  async function saveCustomModel(input: SaveCustomModelInput) {
+    if (!authRef.current) throw new Error('请先登录');
+    const existing = input.id ? stateRef.current.customModels.find((model) => model.id === input.id) : undefined;
+    const preset = getProviderPreset(input.providerId);
+    const apiKey = input.apiKey.trim();
+    if (preset.keyRequired && !apiKey && !existing) {
+      throw new Error('请填写 API Key');
+    }
+    const id = existing?.id ?? createId('model');
+    const meta: CustomModelMeta = {
+      id,
+      providerId: input.providerId,
+      name: input.name.trim().slice(0, 80),
+      baseUrl: normalizeBaseUrl(input.baseUrl),
+      model: input.model.trim().slice(0, 128),
+      source: preset.local ? 'local' : 'custom',
+      status: 'connected',
+    };
+    if (apiKey) {
+      await saveModelKey(id, apiKey);
+    }
+    updateState((current) => addCustomModelState(current, meta, { makeCurrent: true }));
+    setConfigTarget(null);
+    setScreen('chat');
+    showToast(`已保存 ${meta.name}，并切换为当前模型`);
+  }
+
+  function deleteCustomModel(modelId: string) {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再删除模型', 'warn');
+      return;
+    }
+    const meta = stateRef.current.customModels.find((model) => model.id === modelId);
+    if (!meta) return;
+    const current = stateRef.current;
+    const isCurrent =
+      (current.currentModel.source === 'custom' || current.currentModel.source === 'local') &&
+      current.currentModel.id === modelId;
+    setConfirm({
+      title: '删除这个模型？',
+      message: `「${meta.name}」的连接配置和本机密钥（Keychain / Keystore）会一起删除。${isCurrent ? '删除后将回退到 YAI 极速，并保留当前对话上下文。' : ''}此操作无法恢复。`,
+      confirmText: '删除模型',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await deleteModelKey(modelId);
+        } catch {
+          // 即使本机密钥删除失败也继续移除元数据，避免列表残留无法删除
+        }
+        const result = deleteCustomModelState(stateRef.current, modelId);
+        updateState(() => result.state);
+        showToast(result.wasCurrent ? '已删除模型并回退到 YAI 极速' : `已删除 ${meta.name}`);
+      },
+    });
+  }
+
+  async function exportAllData() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const bundle = buildExportBundle(stateRef.current, authRef.current?.user ?? null);
+      const json = serializeExportBundle(bundle);
+      const result = await shareTextExport(`yai-agent-export-${dateStamp()}.json`, json, 'application/json');
+      showToast(result.mode === 'shared' ? '已生成导出包（不含明文 Key）' : '导出包已复制到剪贴板（不含明文 Key）');
+    } catch {
+      showToast('导出失败，请重试', 'warn');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function askDeleteAllData() {
+    if (streamingRef.current) {
+      showToast('正在生成中，先停止再删除数据', 'warn');
+      return;
+    }
+    setConfirm({
+      title: '删除全部本地数据？',
+      message:
+        '会清除本机的对话记录、模型配置、文档记录，以及 Keychain / Keystore 中的自有模型密钥与登录令牌，无法恢复；已登录账号会退出。',
+      confirmText: '删除全部数据',
+      danger: true,
+      onConfirm: async () => {
+        pendingAuthActionRef.current = null;
+        const modelIds = stateRef.current.customModels.map((model) => model.id);
+        for (const id of modelIds) {
+          await deleteModelKey(id).catch(() => undefined);
+        }
+        if (authRef.current) {
+          await client.logout().catch(() => undefined);
+        }
+        await clearAppState().catch(() => undefined);
+        authRef.current = null;
+        setAuth(null);
+        const fresh = resetLocalState();
+        updateState(() => fresh);
+        setSheet(null);
+        setConfigTarget(null);
+        setLogin(null);
+        setSourceDetail(null);
+        setArtifactPreview(null);
+        setScreen('launch');
+        showToast('已删除全部本地数据');
+      },
+    });
+  }
+
+  async function exportArtifactFile(artifact: Artifact, format: 'md' | 'pdf') {
+    if (!authRef.current) throw new Error('请先登录后导出产物');
+    const result = await client.exportArtifact(artifact.id, format);
+    const shared = await shareBytesExport(result.fileName, result.bytes, result.contentType);
+    return { fileName: shared.fileName, mode: shared.mode };
+  }
+
+  function openSourceDetail(source: Source) {
+    setSourceDetail(source);
+  }
+  function closeSourceDetail() {
+    setSourceDetail(null);
+  }
+  function openArtifactPreview(artifact: Artifact) {
+    setArtifactPreview(artifact);
+  }
+  function closeArtifactPreview() {
+    setArtifactPreview(null);
+  }
+
+  return {
+    hydrated,
+    state,
+    auth,
+    screen,
+    sheet,
+    configTarget,
+    login,
+    confirm,
+    confirmBusy,
+    sourceDetail,
+    artifactPreview,
+    toast,
+    streaming,
+    uploading,
+    exporting,
+    apiBaseUrl: API_BASE_URL,
+    navigate,
+    openSheet,
+    closeSheet,
+    openConfig,
+    closeConfig,
+    openLogin,
+    closeLogin,
+    onLoginSuccess,
+    requestLoginCode,
+    verifyLoginCode,
+    logout,
+    showToast,
+    closeConfirm,
+    acceptConfirm,
+    openSourceDetail,
+    closeSourceDetail,
+    openArtifactPreview,
+    closeArtifactPreview,
+    selectModel,
+    selectAgent,
+    askSelectP1,
+    createNewSession,
+    switchSession,
+    askClearCurrentSession,
+    exportConversation,
+    toggleWebSearch,
+    send,
+    stop,
+    regenerate,
+    retry,
+    handleErrorAction,
+    copyMessage,
+    exportMessage,
+    pickAndUploadDocument,
+    retryDocument,
+    removeSessionDocument,
+    loadDocumentDetail,
+    saveCustomModel,
+    deleteCustomModel,
+    exportAllData,
+    askDeleteAllData,
+    exportArtifactFile,
+  };
+}
