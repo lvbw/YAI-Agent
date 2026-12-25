@@ -10,6 +10,8 @@ async function resolveMigrationsDir(explicit?: string): Promise<string> {
     explicit,
     process.env.MIGRATIONS_DIR,
     fileURLToPath(new URL('../../migrations/', import.meta.url)),
+    // 生产镜像中 dist/migrate-cli.js 与 migrations/ 同属 /app
+    fileURLToPath(new URL('../migrations/', import.meta.url)),
     path.resolve(process.cwd(), 'migrations'),
     path.resolve(process.cwd(), 'apps/server/migrations'),
   ].filter((candidate): candidate is string => Boolean(candidate));

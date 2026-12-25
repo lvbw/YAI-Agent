@@ -2,8 +2,13 @@
 # YAI-Agent 服务端镜像：Node 22 单容器运行 apps/server/dist/index.js
 # 构建（上下文必须是仓库根目录）：
 #   docker build -f apps/server/Dockerfile -t yai-server:local .
+# 迁移（镜像内置 migrations/ 与编译后的 dist/migrate-cli.js，无需 tsx / pnpm）：
+#   docker run --rm -e DATABASE_URL=postgres://yai:yai@host:5432/yai yai-server:local node dist/migrate-cli.js
 # 运行：
-#   docker run --rm -p 8787:8787 -e CORS_ORIGINS=https://your-web-origin yai-server:local
+#   docker run --rm -p 8787:8787 \
+#     -e DATABASE_URL=postgres://yai:yai@host:5432/yai \
+#     -e AUTH_CODE_SECRET=replace-with-strong-random-secret \
+#     -e CORS_ORIGINS=https://your-web-origin yai-server:local
 
 FROM node:22-alpine AS base
 ENV PNPM_HOME=/pnpm \
@@ -34,11 +39,13 @@ RUN pnpm --filter @yai/server build \
 FROM node:22-alpine AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
-    PORT=8787
+    PORT=8787 \
+    MIGRATIONS_DIR=/app/migrations
 WORKDIR /app
 COPY --from=build --chown=node:node /out/node_modules ./node_modules
 COPY --from=build --chown=node:node /out/dist ./dist
 COPY --from=build --chown=node:node /out/package.json ./package.json
+COPY --chown=node:node apps/server/migrations ./migrations
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -64,14 +64,28 @@ IAP 默认 `IAP_MODE=mock`（零外部依赖，接受 `mock_iap:` 开头的模�
 
 ```bash
 docker build -f apps/server/Dockerfile -t yai-server:local .
-docker run --rm -p 8787:8787 -e CORS_ORIGINS=https://your-web-origin yai-server:local
+
+# 服务端镜像：先对 DATABASE_URL 指向的数据库执行迁移（幂等；镜像内已含 migrations/ 与编译后的迁移入口）
+docker run --rm --add-host=host.docker.internal:host-gateway \
+  -e DATABASE_URL=postgres://yai:yai@host.docker.internal:5432/yai \
+  yai-server:local node dist/migrate-cli.js
+
+# 生产模式（NODE_ENV=production）：DATABASE_URL 与 AUTH_CODE_SECRET 必填，CORS_ORIGINS 不得为 *
+docker run --rm --add-host=host.docker.internal:host-gateway \
+  -p 8787:8787 \
+  -e DATABASE_URL=postgres://yai:yai@host.docker.internal:5432/yai \
+  -e AUTH_CODE_SECRET=replace-with-strong-random-secret \
+  -e CORS_ORIGINS=https://your-web-origin \
+  yai-server:local
 
 docker build -f apps/web/Dockerfile \
   --build-arg NEXT_PUBLIC_API_BASE_URL=https://api.example.com -t yai-web:local .
 docker run --rm -p 3000:3000 yai-web:local
 ```
 
-CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 执行 `pnpm install --frozen-lockfile`、`pnpm check`、`pnpm build`。
+上述服务端迁移与启动示例都需把 `DATABASE_URL` 指向容器可达的 PostgreSQL；示例用 `host.docker.internal` 访问宿主机上的 `yai-pg`（Linux 依赖 `--add-host=host.docker.internal:host-gateway`，Docker Desktop 可省略）。镜像运行阶段不包含 `pnpm` / `tsx`，迁移入口为 `node dist/migrate-cli.js`。
+
+CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 启动 `pgvector/pgvector:pg17` service，执行 `pnpm install --frozen-lockfile`、`pnpm db:migrate`（对测试库执行迁移）、`pnpm check`（设置 `TEST_DATABASE_URL`，运行含 Postgres 集成测试的全量测试）与 `pnpm build`。
 
 ## 仓库结构
 
