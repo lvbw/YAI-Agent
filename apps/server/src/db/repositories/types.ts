@@ -1,4 +1,4 @@
-import type { AgentId, PlanId, ShareSnapshot, Source, TaskStep, Usage } from '@yai/shared';
+import type { AgentId, AuthChannel, PlanId, ShareSnapshot, Source, TaskStep, Usage } from '@yai/shared';
 
 /**
  * 仓储接口（Phase 2）：业务服务只依赖这些接口，Postgres 实现位于 ./postgres。
@@ -24,10 +24,76 @@ export interface UserRecord {
 }
 
 export interface UserRepository {
-  /** 幂等创建占位用户（x-user-id 占位阶段使用）。 */
+  /** 按 id 幂等创建用户（运维/测试初始化用）。 */
   ensure(id: string): Promise<UserRecord>;
   findById(id: string): Promise<UserRecord | null>;
+  findByPhone(phone: string): Promise<UserRecord | null>;
+  findByEmail(email: string): Promise<UserRecord | null>;
+  /** 按手机号 / 邮箱幂等获取或创建用户；唯一冲突时返回已有用户。 */
+  getOrCreateByIdentity(input: { id: string; channel: AuthChannel; target: string }): Promise<UserRecord>;
   setPlan(id: string, plan: PlanId): Promise<UserRecord | null>;
+}
+
+export interface AuthCodeRecord {
+  id: string;
+  channel: AuthChannel;
+  target: string;
+  codeHash: string;
+  expiresAt: Date;
+  consumedAt: Date | null;
+  attempts: number;
+  createdAt: Date;
+}
+
+export interface CreateAuthCodeInput {
+  channel: AuthChannel;
+  target: string;
+  codeHash: string;
+  expiresAt: Date;
+}
+
+export interface AuthSessionRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  refreshTokenHash: string;
+  expiresAt: Date;
+  refreshExpiresAt: Date;
+  revokedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateAuthSessionInput {
+  userId: string;
+  tokenHash: string;
+  refreshTokenHash: string;
+  expiresAt: Date;
+  refreshExpiresAt: Date;
+}
+
+export interface RotateAuthSessionInput {
+  tokenHash: string;
+  refreshTokenHash: string;
+  expiresAt: Date;
+  refreshExpiresAt: Date;
+}
+
+export interface AuthRepository {
+  /** 写入新验证码；同一身份旧的未消费验证码会被作废，仅保留最新一条生效。 */
+  createCode(input: CreateAuthCodeInput): Promise<AuthCodeRecord>;
+  /** 读取最近一条未消费且未过期的验证码。 */
+  findActiveCode(input: { channel: AuthChannel; target: string; now: Date }): Promise<AuthCodeRecord | null>;
+  /** 原子增加验证尝试次数并返回最新记录。 */
+  incrementCodeAttempts(id: string): Promise<AuthCodeRecord | null>;
+  /** 原子消费验证码；仅当尚未消费时返回 true。 */
+  consumeCode(id: string, consumedAt: Date): Promise<boolean>;
+  createSession(input: CreateAuthSessionInput): Promise<AuthSessionRecord>;
+  findByTokenHash(tokenHash: string): Promise<AuthSessionRecord | null>;
+  findByRefreshTokenHash(refreshTokenHash: string): Promise<AuthSessionRecord | null>;
+  /** 轮换令牌摘要与过期时间；会话已撤销时返回 null。 */
+  rotateSession(id: string, input: RotateAuthSessionInput, updatedAt: Date): Promise<AuthSessionRecord | null>;
+  revokeSession(id: string, revokedAt: Date): Promise<boolean>;
 }
 
 export interface SessionRecord {
@@ -310,4 +376,5 @@ export interface Repositories {
   quota: QuotaRepository;
   shares: ShareRepository;
   subscriptions: SubscriptionRepository;
+  auth: AuthRepository;
 }

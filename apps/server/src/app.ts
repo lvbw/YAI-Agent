@@ -8,11 +8,13 @@ import { createPool } from './db/pool';
 import { createPostgresRepositories, type Repositories } from './db/repositories';
 import { AppError } from './lib/errors';
 import { AgentRuntime } from './modules/agents/agent-runtime';
+import { AuthService } from './modules/auth/auth.service';
 import { ConversationService } from './modules/conversations/conversation.service';
 import { createGateway } from './modules/models/create-gateway';
 import type { ModelGateway } from './modules/models/model-gateway';
 import { QuotaService } from './modules/quota/quota.service';
 import { ShareService } from './modules/shares/share.service';
+import { registerAuthRoutes } from './routes/auth';
 import { registerCatalogRoutes } from './routes/catalog';
 import { registerChatRoutes } from './routes/chat';
 import { registerHealthRoutes } from './routes/health';
@@ -26,6 +28,7 @@ export interface BuildAppOptions {
   quota?: QuotaService;
   shares?: ShareService;
   conversations?: ConversationService;
+  auth?: AuthService;
   /** 测试可注入替身；缺省按 env.DATABASE_URL 创建 Postgres 连接池与仓储。 */
   repositories?: Repositories;
   logger?: boolean;
@@ -60,7 +63,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   await app.register(cors, {
     origin: env.CORS_ORIGINS === '*' ? true : env.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
     methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['content-type', 'x-user-id'],
+    allowedHeaders: ['content-type', 'authorization'],
   });
 
   let pool: Pool | undefined;
@@ -94,6 +97,22 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       proMonthly: env.QUOTA_PRO_MONTHLY,
     });
   const shares = options.shares ?? new ShareService({ repository: repositories.shares });
+  const auth =
+    options.auth ??
+    new AuthService({
+      users: repositories.users,
+      auth: repositories.auth,
+      codeSecret: env.AUTH_CODE_SECRET,
+      codeTtlSeconds: env.AUTH_CODE_TTL_SECONDS,
+      codeResendCooldownSeconds: env.AUTH_CODE_RESEND_COOLDOWN_SECONDS,
+      codeMaxPerHour: env.AUTH_CODE_MAX_PER_HOUR,
+      codeMaxPerIpPerHour: env.AUTH_CODE_MAX_PER_IP_PER_HOUR,
+      codeMaxAttempts: env.AUTH_CODE_MAX_ATTEMPTS,
+      verifyMaxPerIp: env.AUTH_VERIFY_MAX_PER_IP,
+      accessTokenTtlSeconds: env.AUTH_ACCESS_TTL_SECONDS,
+      refreshTokenTtlSeconds: env.AUTH_REFRESH_TTL_SECONDS,
+      echoCode: env.NODE_ENV !== 'production',
+    });
   const conversations =
     options.conversations ??
     new ConversationService({
@@ -107,9 +126,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   registerHealthRoutes(app, { mode: env.YAI_MODEL_MODE, version: SERVER_VERSION });
-  registerCatalogRoutes(app, { quota });
-  registerChatRoutes(app, { quota, runtime, conversations });
-  registerShareRoutes(app, { shares, env });
+  registerAuthRoutes(app, { auth });
+  registerCatalogRoutes(app, { quota, auth });
+  registerChatRoutes(app, { quota, runtime, conversations, auth });
+  registerShareRoutes(app, { shares, auth, env });
 
   app.setNotFoundHandler((request, reply) => {
     reply.code(404).send({
@@ -119,6 +139,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
+      if (error.code === ERROR_CODES.RATE_LIMITED) {
+        const retryAfter = error.details?.retryAfterSeconds;
+        if (typeof retryAfter === 'number') reply.header('retry-after', String(retryAfter));
+      }
       return reply.code(error.statusCode).send({
         error: {
           code: error.code,

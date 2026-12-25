@@ -7,7 +7,7 @@
 - **内置模型对话**：YAI 极速 / YAI 深度两档，零配置，扣平台额度。
 - **配置并使用自有模型**：OpenAI、Anthropic、DeepSeek、OpenAI 兼容、Ollama 本地五个入口；密钥仅保存在本机、请求直连、不扣平台额度。
 
-> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 第 1 步（Postgres 数据层）已落地**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；移动端页面与真实检索 / 文档管线待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)。
+> 当前状态：**架构与可运行脚手架**（2026-12-24）；**Phase 2 第 1 步（Postgres 数据层）与第 2 步认证部分已落地**（2026-12-25）。服务端会话、消息、额度账本、分享、附件、文档块等已切换为 Postgres 持久化；`x-user-id` 占位已替换为验证码登录（Bearer 会话令牌），分享创建 / 撤销已加登录与归属校验；移动端页面、真实检索 / 文档管线、游客额度与 IAP 待实现。详见 [实现边界说明](docs/IMPLEMENTATION-BOUNDARIES.md)。
 
 ## 快速开始
 
@@ -50,7 +50,7 @@ pnpm build          # 服务端 tsup + Web next build
 TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test
 ```
 
-环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`，缺失会在启动时直接报错。
+环境变量：参考 [.env.example](.env.example)。`DATABASE_URL` 为服务端必填（未注入仓储时）；`DATABASE_SSL=require` 用于托管数据库强制 TLS；`AUTH_CODE_SECRET` 用于验证码 HMAC 摘要（生产环境必填）。服务端默认 `YAI_MODEL_MODE=mock`；切换真实上游时设为 `upstream` 并填写 `YAI_CLOUD_*`，缺失会在启动时直接报错。开发 / 测试环境 `/api/v1/auth/code` 响应包含 `devCode` 便于联调，生产环境不返回验证码。
 
 容器镜像（构建上下文均为仓库根目录）：
 
@@ -71,11 +71,12 @@ CI：push / PR 到 `main` 时由 `.github/workflows/ci.yml` 执行 `pnpm install
 apps/
   mobile/    Expo（iOS / Android）：安全存储、BYOK 设备端直连、连接测试
   server/    Fastify：内置模型 SSE 对话、额度、智能体运行时、只读分享、Postgres 仓储
-    migrations/   SQL 迁移脚本（0001_init.sql 等）
+    migrations/   SQL 迁移脚本（0001_init.sql、0002_auth.sql）
     src/db/       连接池、迁移执行器、仓储接口与 Postgres 实现
+    src/modules/auth/  验证码登录、会话令牌、刷新 / 登出与防刷限流
   web/       Next.js：只读分享页 /s/[token]
 packages/
-  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度与智能体定义
+  shared/    跨端契约：模型预设、BYOK 直连客户端、SSE 事件、额度、智能体与认证契约
 docs/
   ADR-0001-architecture.md          技术栈、双平面模型接入、安全与成本边界
   IMPLEMENTATION-BOUNDARIES.md      模块接口、契约、红线、17 条 AC 映射与待办
@@ -88,18 +89,19 @@ docs/
 3. **不自动回退、不自动扣费**：自有模型失败不自动切内置；切内置前展示预估并需确认；额度不足发送前阻断，失败不扣，停止按已产生内容扣，不静默超额。
 4. **不做**：模型权重上传、手机端本地推理、Agent 市场、多 Agent、团队 RBAC、私有化、广告。
 
-## 服务端接口（脚手架）
+## 服务端接口
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/healthz` | 健康检查 |
 | GET | `/api/v1/models/builtin` | 内置两档模型 |
 | GET | `/api/v1/agents` | 通用 / 研究 / 文档 + P1 写作（禁用态） |
-| GET | `/api/v1/quota` | 当前用户额度（`x-user-id` 占位身份；Postgres 账户与账本） |
-| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（含步骤 / 来源 / 产物 / 用量事件；持久化会话与消息） |
-| POST / GET / DELETE | `/api/v1/shares`、`/api/v1/shares/:token` | 创建 / 读取 / 撤销只读分享（Postgres 持久化） |
+| POST | `/api/v1/auth/code`、`/api/v1/auth/verify`、`/api/v1/auth/refresh`、`/api/v1/auth/logout` | 手机号 / 邮箱验证码登录、令牌轮换与登出（非生产返回 `devCode`） |
+| GET | `/api/v1/quota` | 当前登录用户额度（`Authorization: Bearer`；Postgres 账户与账本） |
+| POST | `/api/v1/chat/stream` | 内置模型 SSE 流式对话（需登录；含步骤 / 来源 / 产物 / 用量事件；持久化会话与消息） |
+| POST / GET / DELETE | `/api/v1/shares`、`/api/v1/shares/:token` | 创建（需登录）/ 公开读取 / 撤销（需登录且仅创建者，非本人 403）只读分享 |
 
-数据层：`apps/server/migrations/0001_init.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证仍为 `x-user-id` 占位，登录将在后续步骤替换。
+数据层：`apps/server/migrations/0001_init.sql`、`0002_auth.sql` 建表，`apps/server/src/db/repositories/types.ts` 定义仓储接口，`apps/server/src/db/repositories/postgres/` 提供 Postgres 实现；`pnpm db:migrate` 执行迁移。认证：`Authorization: Bearer <accessToken>` 会话令牌（验证码默认 5 分钟有效，access 默认 2 小时，refresh 默认 30 天）；未登录返回 401，无权限返回 403，验证码 / 登录限流返回 429。防刷限流当前为进程内实现（多实例部署前需切换 Redis），短信 / 邮件发送供应商与游客额度待接入。
 
 接口细节、SSE 事件与错误码见 [docs/IMPLEMENTATION-BOUNDARIES.md](docs/IMPLEMENTATION-BOUNDARIES.md)。
 

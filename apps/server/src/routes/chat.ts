@@ -11,8 +11,9 @@ import {
 } from '@yai/shared';
 import { AppError } from '../lib/errors';
 import { endSse, openSse, writeSse } from '../lib/sse';
-import { getUserId } from '../lib/user';
+import { requireUserId } from '../lib/user';
 import type { AgentRunResult, AgentRuntime } from '../modules/agents/agent-runtime';
+import type { AuthService } from '../modules/auth/auth.service';
 import type { ConversationService } from '../modules/conversations/conversation.service';
 import type { QuotaService } from '../modules/quota/quota.service';
 
@@ -23,9 +24,11 @@ import type { QuotaService } from '../modules/quota/quota.service';
  */
 export function registerChatRoutes(
   app: FastifyInstance,
-  deps: { quota: QuotaService; runtime: AgentRuntime; conversations: ConversationService },
+  deps: { quota: QuotaService; runtime: AgentRuntime; conversations: ConversationService; auth: AuthService },
 ): void {
   app.post('/api/v1/chat/stream', async (request, reply) => {
+    const userId = await requireUserId(request, deps.auth);
+
     const parsed = BuiltinChatRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError(ERROR_CODES.INVALID_REQUEST, '请求参数不合法', {
@@ -40,7 +43,6 @@ export function registerChatRoutes(
     }
 
     const body = parsed.data;
-    const userId = getUserId(request);
     const sessionId = body.sessionId ?? randomUUID();
     const messageId = randomUUID();
     const model = getBuiltinModel(body.modelId);

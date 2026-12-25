@@ -9,6 +9,7 @@ import { createPostgresDocumentChunkRepository } from './document-chunks';
 import { createPostgresQuotaRepository } from './quota';
 import { createPostgresShareRepository } from './shares';
 import { createPostgresSubscriptionRepository } from './subscriptions';
+import { createPostgresAuthRepository } from './auth';
 
 export function createPostgresRepositories(pool: Pool): Repositories {
   return {
@@ -21,6 +22,7 @@ export function createPostgresRepositories(pool: Pool): Repositories {
     quota: createPostgresQuotaRepository(pool),
     shares: createPostgresShareRepository(pool),
     subscriptions: createPostgresSubscriptionRepository(pool),
+    auth: createPostgresAuthRepository(pool),
   };
 }
 
@@ -33,3 +35,4 @@ export { createPostgresDocumentChunkRepository } from './document-chunks';
 export { createPostgresQuotaRepository } from './quota';
 export { createPostgresShareRepository } from './shares';
 export { createPostgresSubscriptionRepository } from './subscriptions';
+export { createPostgresAuthRepository } from './auth';

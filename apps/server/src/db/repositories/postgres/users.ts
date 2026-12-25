@@ -44,6 +44,32 @@ export function createPostgresUserRepository(pool: Pool): UserRepository {
       return row ? mapUser(row) : null;
     },
 
+    async findByPhone(phone) {
+      const result = await query<UserRow>(pool, 'SELECT * FROM users WHERE phone = $1', [phone]);
+      const row = result.rows[0];
+      return row ? mapUser(row) : null;
+    },
+
+    async findByEmail(email) {
+      const result = await query<UserRow>(pool, 'SELECT * FROM users WHERE email = $1', [email]);
+      const row = result.rows[0];
+      return row ? mapUser(row) : null;
+    },
+
+    async getOrCreateByIdentity(input) {
+      const column = input.channel === 'phone' ? 'phone' : 'email';
+      const result = await query<UserRow>(
+        pool,
+        `INSERT INTO users (id, ${column}) VALUES ($1, $2)
+         ON CONFLICT (${column}) DO UPDATE SET updated_at = users.updated_at
+         RETURNING *`,
+        [input.id, input.target],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error('getOrCreateByIdentity returned no row');
+      return mapUser(row);
+    },
+
     async setPlan(id, plan) {
       const result = await query<UserRow>(
         pool,

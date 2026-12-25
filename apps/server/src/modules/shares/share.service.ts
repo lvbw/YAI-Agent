@@ -18,7 +18,8 @@ export class ShareService {
     this.now = options.now ?? (() => new Date());
   }
 
-  async create(input: CreateShareRequest, options: { userId?: string } = {}): Promise<ShareSnapshot> {
+  /** 创建分享必须归属登录用户；token 为 256-bit 随机值。 */
+  async create(input: CreateShareRequest, options: { userId: string }): Promise<ShareSnapshot> {
     const token = randomBytes(32).toString('base64url');
     const snapshot: ShareSnapshot = {
       token,
@@ -30,13 +31,14 @@ export class ShareService {
     };
     const record = await this.repository.create({
       token,
-      userId: options.userId ?? null,
+      userId: options.userId,
       title: input.title,
       snapshot,
     });
     return record.snapshot;
   }
 
+  /** 公开只读：不需要登录；不存在 404，已撤销 / 过期 410。 */
   async get(token: string): Promise<ShareSnapshot> {
     const record = await this.repository.findByToken(token);
     if (!record) {
@@ -49,9 +51,17 @@ export class ShareService {
     return record.snapshot;
   }
 
-  async revoke(token: string): Promise<void> {
-    const record = await this.repository.revoke(token, this.now());
+  /** 撤销必须由创建者本人操作：非本人 403；不存在 404；重复撤销幂等。 */
+  async revoke(token: string, options: { userId: string }): Promise<void> {
+    const record = await this.repository.findByToken(token);
     if (!record) {
+      throw new AppError(ERROR_CODES.SHARE_NOT_FOUND, '分享链接不存在或已删除', { statusCode: 404 });
+    }
+    if (record.userId !== options.userId) {
+      throw new AppError(ERROR_CODES.FORBIDDEN, '无权撤销该分享', { statusCode: 403 });
+    }
+    const revoked = await this.repository.revoke(token, this.now());
+    if (!revoked) {
       throw new AppError(ERROR_CODES.SHARE_NOT_FOUND, '分享链接不存在或已删除', { statusCode: 404 });
     }
   }
