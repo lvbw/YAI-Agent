@@ -13,6 +13,7 @@ interface DocumentChunkRow {
   attachment_id: string;
   page: number | null;
   paragraph: number | null;
+  ordinal: number | null;
   content: string;
   embedding: unknown;
   created_at: Date | string;
@@ -28,6 +29,7 @@ function mapChunk(row: DocumentChunkRow): DocumentChunkRecord {
     attachmentId: row.attachment_id,
     page: row.page,
     paragraph: row.paragraph,
+    ordinal: row.ordinal ?? null,
     content: row.content,
     embedding: parseVector(row.embedding),
     createdAt: toDate(row.created_at),
@@ -45,14 +47,15 @@ export function createPostgresDocumentChunkRepository(pool: Pool): DocumentChunk
           const embedding = input.embedding ? formatVector(input.embedding) : null;
           const result = await query<DocumentChunkRow>(
             client,
-            `INSERT INTO document_chunks (id, attachment_id, page, paragraph, content, embedding)
-             VALUES ($1, $2, $3, $4, $5, $6::vector)
+            `INSERT INTO document_chunks (id, attachment_id, page, paragraph, ordinal, content, embedding)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::vector)
              RETURNING *`,
             [
               id,
               input.attachmentId,
               input.page ?? null,
               input.paragraph ?? null,
+              input.ordinal ?? null,
               input.content,
               embedding,
             ],
@@ -67,7 +70,8 @@ export function createPostgresDocumentChunkRepository(pool: Pool): DocumentChunk
 
     async listByAttachment(attachmentId, options = {}) {
       const params: unknown[] = [attachmentId];
-      let sql = 'SELECT * FROM document_chunks WHERE attachment_id = $1 ORDER BY created_at ASC, id ASC';
+      let sql =
+        'SELECT * FROM document_chunks WHERE attachment_id = $1 ORDER BY COALESCE(page, 0) ASC, COALESCE(paragraph, 0) ASC, ordinal ASC NULLS LAST, created_at ASC, id ASC';
       if (options.limit !== undefined) {
         params.push(options.limit);
         sql += ` LIMIT $${params.length}`;

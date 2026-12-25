@@ -166,6 +166,8 @@ export interface ArtifactRecord {
   format: ArtifactFormat;
   fileKey: string | null;
   meta: JsonObject | null;
+  /** Markdown 源文；完成后才写入，供预览与 MD / PDF 导出。 */
+  content: string | null;
   createdAt: Date;
 }
 
@@ -177,6 +179,7 @@ export interface CreateArtifactInput {
   format: ArtifactFormat;
   fileKey?: string | null;
   meta?: JsonObject | null;
+  content?: string | null;
 }
 
 export interface ArtifactRepository {
@@ -195,6 +198,9 @@ export interface AttachmentRecord {
   sizeBytes: number;
   status: AttachmentStatus;
   storageKey: string;
+  pageCount: number | null;
+  chunkCount: number | null;
+  error: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -208,6 +214,16 @@ export interface CreateAttachmentInput {
   sizeBytes: number;
   status?: AttachmentStatus;
   storageKey: string;
+  pageCount?: number | null;
+  chunkCount?: number | null;
+  error?: string | null;
+}
+
+export interface UpdateAttachmentIndexingInput {
+  status: AttachmentStatus;
+  pageCount?: number | null;
+  chunkCount?: number | null;
+  error?: string | null;
 }
 
 export interface AttachmentRepository {
@@ -215,6 +231,8 @@ export interface AttachmentRepository {
   findById(id: string): Promise<AttachmentRecord | null>;
   listByUser(userId: string, options?: { sessionId?: string; limit?: number }): Promise<AttachmentRecord[]>;
   updateStatus(id: string, status: AttachmentStatus): Promise<AttachmentRecord | null>;
+  /** 更新索引状态与解析元数据（页码 / 分块数 / 失败原因）。 */
+  updateIndexing(id: string, patch: UpdateAttachmentIndexingInput): Promise<AttachmentRecord | null>;
   delete(id: string): Promise<boolean>;
 }
 
@@ -223,6 +241,7 @@ export interface DocumentChunkRecord {
   attachmentId: string;
   page: number | null;
   paragraph: number | null;
+  ordinal: number | null;
   content: string;
   embedding: number[] | null;
   createdAt: Date;
@@ -233,6 +252,7 @@ export interface CreateDocumentChunkInput {
   attachmentId: string;
   page?: number | null;
   paragraph?: number | null;
+  ordinal?: number | null;
   content: string;
   embedding?: number[] | null;
 }

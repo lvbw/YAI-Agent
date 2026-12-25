@@ -16,6 +16,9 @@ interface AttachmentRow {
   size_bytes: string | number;
   status: AttachmentStatus;
   storage_key: string;
+  page_count: number | string | null;
+  chunk_count: number | string | null;
+  error: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -30,6 +33,9 @@ function mapAttachment(row: AttachmentRow): AttachmentRecord {
     sizeBytes: Number(row.size_bytes),
     status: row.status,
     storageKey: row.storage_key,
+    pageCount: row.page_count === null || row.page_count === undefined ? null : Number(row.page_count),
+    chunkCount: row.chunk_count === null || row.chunk_count === undefined ? null : Number(row.chunk_count),
+    error: row.error ?? null,
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at),
   };
@@ -43,8 +49,8 @@ export function createPostgresAttachmentRepository(pool: Pool): AttachmentReposi
         await ensureUserRow(client, input.userId);
         const result = await query<AttachmentRow>(
           client,
-          `INSERT INTO attachments (id, user_id, session_id, name, mime, size_bytes, status, storage_key)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          `INSERT INTO attachments (id, user_id, session_id, name, mime, size_bytes, status, storage_key, page_count, chunk_count, error)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
            RETURNING *`,
           [
             id,
@@ -55,6 +61,9 @@ export function createPostgresAttachmentRepository(pool: Pool): AttachmentReposi
             input.sizeBytes,
             input.status ?? 'indexing',
             input.storageKey,
+            input.pageCount ?? null,
+            input.chunkCount ?? null,
+            input.error ?? null,
           ],
         );
         const row = result.rows[0];
@@ -90,6 +99,32 @@ export function createPostgresAttachmentRepository(pool: Pool): AttachmentReposi
         pool,
         'UPDATE attachments SET status = $2, updated_at = now() WHERE id = $1 RETURNING *',
         [id, status],
+      );
+      const row = result.rows[0];
+      return row ? mapAttachment(row) : null;
+    },
+
+    async updateIndexing(id, patch) {
+      const result = await query<AttachmentRow>(
+        pool,
+        `UPDATE attachments
+         SET status = $2,
+             page_count = CASE WHEN $3::boolean THEN $4 ELSE page_count END,
+             chunk_count = CASE WHEN $5::boolean THEN $6 ELSE chunk_count END,
+             error = CASE WHEN $7::boolean THEN $8 ELSE error END,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [
+          id,
+          patch.status,
+          patch.pageCount !== undefined,
+          patch.pageCount ?? null,
+          patch.chunkCount !== undefined,
+          patch.chunkCount ?? null,
+          patch.error !== undefined,
+          patch.error ?? null,
+        ],
       );
       const row = result.rows[0];
       return row ? mapAttachment(row) : null;

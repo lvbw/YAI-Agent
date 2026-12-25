@@ -12,6 +12,7 @@ interface ArtifactRow {
   format: ArtifactFormat;
   file_key: string | null;
   meta: unknown;
+  content: string | null;
   created_at: Date | string;
 }
 
@@ -24,6 +25,7 @@ function mapArtifact(row: ArtifactRow): ArtifactRecord {
     format: row.format,
     fileKey: row.file_key,
     meta: parseJsonObject(row.meta),
+    content: row.content,
     createdAt: toDate(row.created_at),
   };
 }
@@ -34,8 +36,8 @@ export function createPostgresArtifactRepository(pool: Pool): ArtifactRepository
       const id = input.id ?? randomUUID();
       const result = await query<ArtifactRow>(
         pool,
-        `INSERT INTO artifacts (id, session_id, message_id, title, format, file_key, meta)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+        `INSERT INTO artifacts (id, session_id, message_id, title, format, file_key, meta, content)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
          RETURNING *`,
         [
           id,
@@ -45,6 +47,7 @@ export function createPostgresArtifactRepository(pool: Pool): ArtifactRepository
           input.format,
           input.fileKey ?? null,
           toJson(input.meta ?? null),
+          input.content ?? null,
         ],
       );
       const row = result.rows[0];

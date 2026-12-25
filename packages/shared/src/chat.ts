@@ -21,6 +21,16 @@ export const ERROR_CODES = {
   RATE_LIMITED: 'RATE_LIMITED',
   NOT_FOUND: 'NOT_FOUND',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
+  INSUFFICIENT_SOURCES: 'INSUFFICIENT_SOURCES',
+  SEARCH_FAILED: 'SEARCH_FAILED',
+  UNSUPPORTED_FILE_TYPE: 'UNSUPPORTED_FILE_TYPE',
+  FILE_TOO_LARGE: 'FILE_TOO_LARGE',
+  UPLOAD_INVALID: 'UPLOAD_INVALID',
+  INDEXING_FAILED: 'INDEXING_FAILED',
+  DOCUMENT_NOT_READY: 'DOCUMENT_NOT_READY',
+  ATTACHMENT_NOT_FOUND: 'ATTACHMENT_NOT_FOUND',
+  ARTIFACT_NOT_FOUND: 'ARTIFACT_NOT_FOUND',
+  ARTIFACT_NOT_READY: 'ARTIFACT_NOT_READY',
 } as const;
 
 export const ChatMessageSchema = z.strictObject({
@@ -61,8 +71,11 @@ export const SourceSchema = z.strictObject({
   domain: z.string().optional(),
   url: z.string().optional(),
   note: z.string().optional(),
-  /** 文档助手：真实页码或段落编号。 */
+  /** 文档助手：真实页码或段落编号（至少一个存在，来自真实分块）。 */
   page: z.number().int().positive().optional(),
+  paragraph: z.number().int().positive().optional(),
+  /** 文档助手：来源附件；id 对应真实文档分块，可据此定位原文。 */
+  attachmentId: z.string().optional(),
   quote: z.string().optional(),
 });
 export type Source = z.infer<typeof SourceSchema>;

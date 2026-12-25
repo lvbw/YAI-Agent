@@ -8,17 +8,28 @@ import { createPool } from './db/pool';
 import { createPostgresRepositories, type Repositories } from './db/repositories';
 import { AppError } from './lib/errors';
 import { AgentRuntime } from './modules/agents/agent-runtime';
+import { ArtifactService } from './modules/artifacts/artifact.service';
 import { AuthService } from './modules/auth/auth.service';
 import { ConversationService } from './modules/conversations/conversation.service';
+import { DocumentService } from './modules/documents/document.service';
+import { createEmbeddingProvider, type EmbeddingProvider } from './modules/documents/embedding';
+import { UploadService } from './modules/documents/upload.service';
 import { createGateway } from './modules/models/create-gateway';
 import type { ModelGateway } from './modules/models/model-gateway';
 import { QuotaService } from './modules/quota/quota.service';
+import { createResearchProviders } from './modules/research/create-research';
+import { ResearchService } from './modules/research/research.service';
+import type { ContentFetcher, SearchProvider } from './modules/research/search-provider';
 import { ShareService } from './modules/shares/share.service';
+import { registerArtifactRoutes } from './routes/artifacts';
 import { registerAuthRoutes } from './routes/auth';
 import { registerCatalogRoutes } from './routes/catalog';
 import { registerChatRoutes } from './routes/chat';
+import { registerDocumentRoutes } from './routes/documents';
 import { registerHealthRoutes } from './routes/health';
 import { registerShareRoutes } from './routes/shares';
+import { registerUploadRoutes } from './routes/uploads';
+import { createStorage, type ObjectStorage } from './storage/storage';
 
 const SERVER_VERSION = '0.1.0';
 
@@ -31,6 +42,11 @@ export interface BuildAppOptions {
   auth?: AuthService;
   /** 测试可注入替身；缺省按 env.DATABASE_URL 创建 Postgres 连接池与仓储。 */
   repositories?: Repositories;
+  /** 测试可注入的存储 / 向量化 / 检索替身；缺省按 env 配置创建。 */
+  storage?: ObjectStorage;
+  embedding?: EmbeddingProvider;
+  search?: SearchProvider;
+  fetcher?: ContentFetcher;
   logger?: boolean;
 }
 
@@ -62,9 +78,18 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   await app.register(cors, {
     origin: env.CORS_ORIGINS === '*' ? true : env.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['content-type', 'authorization'],
   });
+
+  // 附件直传：以原始字节接收 PDF / Word / 二进制内容（text/plain 由内置解析器转为字符串）
+  app.addContentTypeParser(
+    ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'application/octet-stream'],
+    { parseAs: 'buffer' },
+    (_request, body, done) => {
+      done(null, body);
+    },
+  );
 
   let pool: Pool | undefined;
   let repositories = options.repositories;
@@ -119,10 +144,56 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       sessions: repositories.sessions,
       messages: repositories.messages,
     });
+
+  const storage = options.storage ?? createStorage(env);
+  const embedding = options.embedding ?? createEmbeddingProvider(env);
+  const researchProviders = createResearchProviders(env);
+  const search = options.search ?? researchProviders.search;
+  const fetcher = options.fetcher ?? researchProviders.fetcher;
+  const uploads = new UploadService({
+    attachments: repositories.attachments,
+    storage,
+    signingSecret: env.AUTH_CODE_SECRET,
+    uploadTtlSeconds: env.YAI_UPLOAD_URL_TTL_SECONDS,
+    publicBaseUrl: env.PUBLIC_API_BASE_URL,
+  });
+  const documents = new DocumentService({
+    attachments: repositories.attachments,
+    documentChunks: repositories.documentChunks,
+    embedding,
+    storage,
+    chunkSize: env.YAI_CHUNK_SIZE,
+    overlap: env.YAI_CHUNK_OVERLAP,
+  });
+  const artifacts = new ArtifactService({
+    artifacts: repositories.artifacts,
+    sessions: repositories.sessions,
+    storage,
+    pdfFontPath: env.YAI_PDF_FONT_PATH,
+  });
+  const research = new ResearchService({
+    search,
+    fetcher,
+    minSources: env.YAI_RESEARCH_MIN_SOURCES,
+    maxSources: env.YAI_RESEARCH_MAX_SOURCES,
+    queryLimit: env.YAI_RESEARCH_QUERY_LIMIT,
+    allowPrivateHosts: env.YAI_ALLOW_PRIVATE_FETCH,
+  });
+  const documentMaxDistance =
+    env.YAI_DOCUMENT_MAX_DISTANCE > 0
+      ? env.YAI_DOCUMENT_MAX_DISTANCE
+      : env.YAI_EMBEDDING_MODE === 'mock'
+        ? 0.92
+        : 0.45;
   const runtime = new AgentRuntime({
     gateway,
     mockDelayMs: env.MOCK_DELAY_MS,
     upstreamMode: env.YAI_MODEL_MODE === 'upstream',
+    research,
+    documents,
+    artifacts,
+    documentTopK: env.YAI_DOCUMENT_TOP_K,
+    documentMaxDistance,
   });
 
   registerHealthRoutes(app, { mode: env.YAI_MODEL_MODE, version: SERVER_VERSION });
@@ -130,6 +201,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   registerCatalogRoutes(app, { quota, auth });
   registerChatRoutes(app, { quota, runtime, conversations, auth });
   registerShareRoutes(app, { shares, auth, env });
+  registerUploadRoutes(app, { uploads, documents, auth });
+  registerDocumentRoutes(app, { documents, auth });
+  registerArtifactRoutes(app, { artifacts, auth });
 
   app.setNotFoundHandler((request, reply) => {
     reply.code(404).send({
@@ -161,6 +235,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
     const rawStatus = (error as { statusCode?: unknown }).statusCode;
     const statusCode = typeof rawStatus === 'number' ? rawStatus : 500;
+    if (statusCode === 413) {
+      return reply.code(413).send({
+        error: { code: ERROR_CODES.FILE_TOO_LARGE, message: '文件超过大小限制（单文件最大 20MB）' },
+      });
+    }
     if (statusCode >= 400 && statusCode < 500) {
       return reply.code(statusCode).send({
         error: { code: ERROR_CODES.INVALID_REQUEST, message: '请求参数不合法' },
