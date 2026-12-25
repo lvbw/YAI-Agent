@@ -1,13 +1,13 @@
-# YAI-Agent Phase 2 PR Pack：10 个 PR 说明与合并清单
+# YAI-Agent Phase 2 + v1.1 PR Pack：12 个 PR 说明与合并清单
 
-- 生成日期：2026-12-25
+- 生成日期：2026-12-25（v1.1 两个 PR 于同日补充）
 - 仓库：`https://github.com/lvbw/YAI-Agent`，`main` = `e77799c43916ef9eef92585f505edc3a7846316d9fceb30658534d5e14fd0402`
-- 材料来源：本地 bundle（`/home/trae/yai-agent/patches/`）、远端 `origin` 分支（含仓库中无 bundle 的 `chore/ci-docker-baseline` 与 `feat/phase2-postgres-persistence`）、`integration/phase2-merge` bundle、真实 commit 与 diff，以及 `docs/IMPLEMENTATION-BOUNDARIES.md`、`docs/ADR-0001-architecture.md`、`docs/ADR-0002-research-document-pipeline.md`、`docs/MOBILE-APP.md`。
+- 材料来源：本地 bundle（`/home/trae/yai-agent/patches/`，含 `feat-v1.1-personalization-p0-core.bundle`、`feat-v1.1-personalization-p0-mobile.bundle`）、远端 `origin` 分支（含仓库中无 bundle 的 `chore/ci-docker-baseline` 与 `feat/phase2-postgres-persistence`）、`integration/phase2-merge` bundle、真实 commit 与 diff，以及 `docs/IMPLEMENTATION-BOUNDARIES.md`、`docs/ADR-0001-architecture.md`、`docs/ADR-0002-research-document-pipeline.md`、`docs/ADR-0002-personalization-v1.1.md`、`docs/MOBILE-APP.md`。
 - 复核方式（仅只读操作，未修改 `main`、未推送）：
   1. 从远端与全部 bundle 取齐分支，逐一核对 head SHA、父提交、独立 diff 与提交内文档记录。
-  2. 在临时副本 `/tmp/yai-run` 以 `60186e8` 安装依赖后，逐个 checkout 10 个 PR head 执行 `pnpm check`：全部退出码 0；在 `60186e8` 额外执行 `pnpm build` 通过，并确认 tsup 产出 `dist/migrate-cli.js`。
-  3. 无 PostgreSQL 实例，所有 `postgres.integration.test.ts` 用例在本次复核中均被跳过（由 `TEST_DATABASE_URL` 控制）；无 Docker 守护进程，未执行镜像构建/运行。
-  4. 在临时副本按顺序 1→9 做 `git merge --no-ff` 模拟（第 7 步解决 README 冲突），模拟结果树与 `integration/phase2-merge`（`9af5ccf`）完全一致；再合并 `60186e8` 后树与 `fix/merge-gaps-docker-ci` 完全一致。
+  2. 临时副本中先以 `60186e8` 安装依赖并逐个 checkout 前 10 个 PR head 执行 `pnpm check`（全部退出码 0；`60186e8` 额外 `pnpm build` 通过并产出 `dist/migrate-cli.js`）；再于 `0c980a2` 安装依赖，分别对 `5322da7`（core）与 `0c980a2`（mobile）执行 `pnpm check`（退出码 0），并在 `0c980a2` 执行 `pnpm build`、`pnpm --filter @yai/mobile visual:matrix`、`npx expo export --platform ios`（792 modules / 2.7MB）全部通过。
+  3. 无 PostgreSQL 实例，所有 `postgres.integration.test.ts` 用例在本次复核中均被跳过（由 `TEST_DATABASE_URL` 控制；v1.1 为 14 个 PG 用例）；无 Docker 守护进程，未执行镜像构建/运行；无真机/模拟器。
+  4. 合并模拟：顺序 1→9（第 7 步解决 README 冲突）结果树与 `integration/phase2-merge`（`9af5ccf`）完全一致；再合并 `60186e8` 后树与 `fix/merge-gaps-docker-ci` 一致；再顺序合并 `5322da7`、`0c980a2` 无冲突，最终树与 `feat/v1.1-personalization-p0-mobile`（`0c980a2`）完全一致。
 
 ## 分支与提交总览
 
@@ -24,12 +24,14 @@
 | 9 | `feat/phase2-mobile-sync-shares` | `71828d5` | `c3eaf9e`（PR8） | 1 | 32 files, +1338 / -143 | `feat-phase2-mobile-sync-shares.bundle` |
 | — | `integration/phase2-merge`（参考/PR10 base） | `9af5ccf` | `main` + 1→9 合并 | 9 个合并提交 | 160 files, +28464 / -778（相对 main） | `integration-phase2-merge.bundle` |
 | 10 | `fix/merge-gaps-docker-ci` | `60186e8` | `9af5ccf`（integration/phase2-merge） | 1 | 5 files, +53 / -6 | `fix-merge-gaps-docker-ci.bundle` / `.patch` |
+| 11 | `feat/v1.1-personalization-p0-core` | `5322da7` | `60186e8`（fix/merge-gaps-docker-ci） | 4（`d093179`、`1004598`、`ba85ede`、`5322da7`） | 63 files, +5240 / -635 | `feat-v1.1-personalization-p0-core.bundle` / `.patch` |
+| 12 | `feat/v1.1-personalization-p0-mobile` | `0c980a2` | `5322da7`（p0-core） | 1 | 21 files, +2885 / -48 | `feat-v1.1-personalization-p0-mobile.bundle` / `.patch` |
 
-> 说明：PR3–PR9 为线性堆叠（每个分支的父提交就是上一个 PR 的 head）；PR5 含 3 个提交，必须保留其祖先关系。PR1 与 PR2 都直接基于 `main`。完整 SHA 见文末附录。
+> 说明：PR3–PR9 为线性堆叠（每个分支的父提交就是上一个 PR 的 head）；PR5 含 3 个提交，必须保留其祖先关系；PR1 与 PR2 都直接基于 `main`；PR11 基于 `60186e8`（4 个提交），PR12 基于 `5322da7`（1 个提交）。PR11/PR12 包含迁移 `0006_v1_1_p0_personalization.sql`、`0007_v1_1_p1_personalization.sql`，合并后共 7 个迁移。完整 SHA 见文末附录。
 
 ---
 
-# 一、10 个 PR 说明（标题与正文可直接粘贴）
+# 一、12 个 PR 说明（标题与正文可直接粘贴）
 
 ## PR 1 · `chore/ci-docker-baseline`
 
@@ -454,8 +456,123 @@
 - **PG 版本差异**：CI 使用 `pgvector/pgvector:pg17`，README 本地示例使用 `pg16`；两者均兼容，建议后续统一文档版本。
 
 ### 依赖与 base 建议
-- **base**：`integration/phase2-merge`（`9af5ccf`）；**必须等第 1–9 个 PR 全部合并后**再将 base 改为 `main`（或 cherry-pick 到基于最新 `main` 的分支）。
-- **依赖**：依赖 PR1（CI/Dockerfile/README 容器段）、PR2（`migrate-cli.ts` / `migrations/`）、PR7（README IAP 段，决定第 7 步冲突解决结果）、PR9（最终文档/代码状态）。只要第 7 步 README 按「保留两段」解决，合并无冲突（已模拟验证）。
+- **base**：`integration/phase2-merge`（`9af5ccf`）；**必须等第 1–9 个 PR 全部合并后**再将 base 改为 `main`（或 cherry-pick 到基于最新 `main` 的分支）；在 v1.1 的两个 PR（11、12）之前合并。
+- **依赖**：依赖 PR1（CI/Dockerfile/README 容器段）、PR2（`migrate-cli.ts` / `migrations/`）、PR7（README IAP 段，决定第 7 步冲突解决结果）、PR9（最终文档/代码状态）。只要第 7 步 README 按「保留两段」解决，合并无冲突（已模拟验证）。PR10 是 PR11 的直接基线与 v1.1 迁移/CI 的前置。
+
+---
+
+## PR 11 · `feat/v1.1-personalization-p0-core`
+
+**PR 标题**：`feat(personalization): add v1.1 P0 contracts, theme system, prompt assembler and server APIs`
+
+**PR 正文**：
+
+### 变更摘要
+实现 v1.1 个性化全局层 P0 的核心部分（P0-1 ~ P0-4）：新增共享契约（个性化 / 主题 / `PromptAssembler` / 智能体注册表预留 / feature flags / 消息 meta）、移动端设备级主题系统与本地个性化数据层（含 BYOK 提示词组装）、服务端提示词编排接入、迁移 `0006_v1_1_p0_personalization.sql` / `0007_v1_1_p1_personalization.sql` 与 Postgres 仓储、P0 接口（`/config`、persona、quick-commands）及 P1 占位接口（flag 默认关闭，403 / 501）；同步新增 `docs/ADR-0002-personalization-v1.1.md`，更新 ADR-0001、实现边界（23 条验收与 AC-D01–D06 映射）、MOBILE-APP、README 与 `.env.example`。移动端个性化页面与入口（P0-5）在后续 PR12 交付。
+
+### 关键改动
+- **共享契约（`packages/shared`）**：
+  - `personalization.ts`：人设（角色 ≤40、5 种风格 `default/concise/professional/warm/creative`、指令 ≤500）、外观（3 明暗 × 4 主题色 × 3 字号、`normalizeAppearance`）、快捷指令（标题 1–20 / 内容 1–500 / 作用域 `all|general|research|document` / 4 条预置 / 上限 20）、记忆与自建智能体预留常量与校验（≤100 / ≤10、`ca_<uuid>`）、人设标签与字段级校验工具。
+  - `theme.ts`：light / dark 语义 token（`bg.* / border.* / text.* / accent.* / status.*`）、4 主题色（朱砂 `persimmon` 默认 / 松石 / 靛蓝 / 琥珀，只改 `accent.*`，不改语义色）、3 档字号系数（0.88 / 1.0 / 1.12）、固定品牌封面 `BRAND_COVER`（DV-01）、`resolveScheme / resolveTheme / scaledFontSize / contrastRatio / buildThemeMatrix`。
+  - `prompt.ts`：`PROMPT_ASSEMBLY_VERSION = '2026.12-v1.1.0'`；块顺序 `safety → task_contract → custom_agent(P1) → persona → memory(P1) → style → task_context` 与优先级；`SAFETY_PROMPT`、`GENERAL_TASK_CONTRACT`、`PERSONA_CONSTRAINT`、`STYLE_PROMPTS`；`assemblePrompt / assembleSystemPrompt`（纯函数，内置与 BYOK 共用）。
+  - `agents.ts`（官方目录由 `chat.ts` 迁出并兼容导出）：`AgentRefSchema` / `CustomAgentIdSchema`（`ca_<uuid>`）预留、`AgentRegistry` 类型、`CUSTOM_AGENT_CAPABILITIES` 硬编码 `tools/knowledge/webSearch = false`；`chat.ts` 增加 `MessageMetaSchema`（`personaLabel / memoryCount / customAgentId / promptVersion` 白名单）与 `message.started.meta?`，新增错误码 `FEATURE_DISABLED / LIMIT_EXCEEDED / CONFLICT / NOT_IMPLEMENTED`；`account.ts` 的 `SessionMessage` 增加 `meta?`；新增 `config.ts`（`ConfigResponseSchema`：`flags / limits / promptVersion`）。
+  - 共享单测：`personalization.test.ts`（10）、`theme.test.ts`（8）、`prompt.test.ts`（10），包含 36 组合对比度矩阵、人设「不要引用」/「编造」冲突回归、越权文本不能改变块顺序。
+- **服务端（`apps/server`）**：
+  - 迁移 `0006_v1_1_p0_personalization.sql`：`user_personas`、`user_personalization_settings`（`templates_seeded` / `memory_enabled` 预留 / `version`）、`quick_commands`（软删除 `deleted_at`、`sort_order`、`version`、索引）及 `ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta jsonb NOT NULL DEFAULT '{}'`；`0007_v1_1_p1_personalization.sql`：P1 预留表 `memories`、`custom_agents`（**不建 tools / knowledge 等能力字段**，绑定模型只存 `bound_model_id` + `label` 快照）。全部为增量，不覆盖 `0001–0005`。
+  - Postgres 仓储 `personalization.ts`：`user_personas` 按需 UPSERT 默认值、`version` 乐观锁与 409 当前值、账号隔离；快捷指令首次读取在事务内播种 4 条预置并置 `templates_seeded=true`（删除不复活）、创建在事务内对 settings 行 `SELECT ... FOR UPDATE` 校验 20 条上限、软删除 tombstone、归属 404。
+  - `PersonalizationService`、`routes/config.ts`（公开 `GET /api/v1/config`）、`routes/personalization.ts`（`GET/PUT /api/v1/personalization/persona`；`GET/POST/PATCH/DELETE /api/v1/personalization/quick-commands`；P1 占位路由 `settings / memories / custom-agents`：flag 关闭 403 `FEATURE_DISABLED`，开启仍 501 `NOT_IMPLEMENTED`）；`app.ts` 注册服务/路由并允许 `PATCH` CORS 方法；`env.ts` 增加 `FEATURE_MEMORY` / `FEATURE_CUSTOM_AGENTS`（默认 `false`）与 `getFeatureFlags`。
+  - **提示词与消息 meta 接入**：`AgentRuntime` 对通用 / 研究 / 文档统一用 `assemblePrompt` 生成 system 文本（任务契约由 `RESEARCH_SYSTEM_PROMPT` / `DOCUMENT_SYSTEM_PROMPT` 提供，优先级高于人设），`message.started` 携带 `meta`，`AgentRunResult.meta` 经 `chat.ts` 写入 `messages.meta`（`ConversationService` / 仓储 / `sessions` 消息接口透出）；登录用户由服务端读取账号人设，游客不读服务端；旧消息保持 `{}` 不改写；研究 ≥5 来源 / 引用、文档拒答与真实页码的确定性后置校验保持。
+  - 服务端测试：新增 `personalization.test.ts`（11）；PG 集成新增 4 个（`0006/0007` 表与 `messages.meta`、P1 表无能力列；人设持久化 / 409 / 隔离；快捷指令播种一次 / 删除不复活 / 20 并发创建不超限；人设 prompt meta 落库与 P1 403）；更新 `app.test.ts`、`upstream.integration.test.ts`、in-memory 替身。
+- **移动端（本 PR 部分，P0-2 / P0-3 与本地数据层）**：
+  - 新增 `src/theme/index.tsx`（`ThemeProvider / useTheme / useThemedStyles / useBrandCoverStyles`），设备级 AsyncStorage `yai.mobile.appearance.v1`（非 SecureStore、不写服务端），首帧前读取避免闪烁；`app.json` 版本升至 `1.1.0`、`userInterfaceStyle` 改 `automatic`；现有 9 页面与 `ui.tsx / sheets.tsx / MessageItem.tsx / MarkdownText.tsx / App.tsx` 全部迁移到语义 token 与 `fs()` 字号缩放（无硬编码 hex / 未缩放 fontSize），启动页固定 `brandCover`。
+  - `core/types.ts / state.ts / export.ts / sync.ts / useAppController.ts`：`AppState` 新增 `persona` 与 `quickCommands`（默认 4 条预置；旧 v1.0 状态自动补齐；归一化限制 20 条）；消息 `meta` 生成 / 持久化 / 合并；导出包包含人设 / 快捷指令 / 外观 / meta 且永不含 `apiKey`；删除本地数据清除新实体并恢复默认。
+  - `providers/directClient.ts`：BYOK 直连前用共享 `assemblePrompt` 注入 `safety + 通用契约 + persona + style`，仍设备端直连、不扣费、不复制 Key；配置页 / 对话提示「人设文本会随请求发给服务商」。
+  - 移动端测试 `personalization.test.ts`（7）；**个性化 Hub / 人设页 / 外观面板 / 快捷指令管理页与浮层 / 入口 / 账号级同步尚未实现**（PR12）。
+- **文档**：新增 `docs/ADR-0002-personalization-v1.1.md`（已接受，含 DV-01~DV-21、P1 预留、风险与评测）；`docs/ADR-0001-architecture.md` 增加 v1.1 修订摘要与数据模型；`docs/IMPLEMENTATION-BOUNDARIES.md` 扩展为 23 条验收（原 17 条 + AC-D01–D06）、v1.1 接口 / 红线 / 测试记录；`docs/MOBILE-APP.md`、README、`.env.example` 同步更新。
+
+### 测试计划与已验证结果
+- **作者记录（提交内文档）**：`shared` 53 个单测；`server` 115 个单测 + 14 个 Postgres 集成测试 = 129 全部通过（本地 PostgreSQL 17.12 + pgvector 实测；`pnpm db:migrate` 应用 `0001`–`0007` 共 7 个迁移且重复执行幂等；`TEST_DATABASE_URL` 下 14 个 PG 用例全跑）；`mobile` 62 个单测；`pnpm build` 通过；`expo export --platform ios` 产出 787 modules / 2.7MB；v1.1 新增服务端用例覆盖人设 409、快捷指令 20 并发创建（实测成功 17 / 422 3）、P1 403/501、提示词冲突回归与 meta 落库。
+- **本次复核（2026-12-25，无 PG / 无真机环境）**：
+  - 在 `5322da7` 执行 `pnpm check` 退出码 0：4 个包 typecheck 通过；`packages/shared` 53 passed；`apps/mobile` 62 passed（4 个测试文件）；`apps/server` 115 passed + 14 skipped（`TEST_DATABASE_URL` 未设置）。本次未在 core head 重跑 `pnpm build` / `expo export`（作者记录见上；PR12 head 的构建与 792 modules 已单独复核）。
+- **合并前/合并后必跑命令**：
+  ```bash
+  # PG（本地或 CI service）
+  DATABASE_URL=postgres://yai:yai@localhost:5432/yai pnpm db:migrate   # 期望 applied=7（0001~0007）
+  pnpm db:migrate                                                       # 期望 applied=0 skipped=7
+  TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test  # 129（115+14）
+  pnpm check && pnpm build
+  pnpm --filter @yai/mobile test
+  cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export-11
+  ```
+- **未验证**：真实 PG 并发/迁移（本次环境无 PG，仅作者记录）、真实 iOS / Android 设备主题渲染与系统无障碍缩放、真实上游 / BYOK 在提示词编排下的人设行为与生成质量、P1 真实功能（首版不实现）。
+
+### 风险与已知缺口
+- **单独合并不可上线**：本 PR 未包含移动端个性化页面 / 入口（P0-5），AC-D01–D03、D06 在本 PR 仅部分完成（契约 / 服务端 / 主题 / 数据层就绪，UI 待 PR12）；**必须与 PR12 成对交付**。
+- **提示词编排影响所有对话**：服务端通用 / 研究 / 文档与 BYOK 的 system prompt 全部改由 `PromptAssembler` 组装，存在模型行为 / 风格 / 指令遵循回归风险；目前仅 mock 与确定性冲突单测覆盖，尚无真实模型评测集结果；通过 `PROMPT_ASSEMBLY_VERSION` 记录版本、旧消息不改写，回滚以代码回退为主。
+- **迁移 0006 / 0007 与 14 个 PG 集成测试**：作者已在 PG 17.12 + pgvector 实测通过（core 文档记 pgvector 1.0.0、mobile 文档记 0.8.0，存在版本记录不一致），本次环境跳过 PG；合并前需在 PG / CI 上实跑，尤其验证 20 并发上限锁与 `messages.meta` 迁移。
+- **P1 仅占位**：`0007` 表会随迁移创建但为空；`FEATURE_MEMORY` / `FEATURE_CUSTOM_AGENTS` 默认关闭，接口 403（开启仍 501），移动端无 P1 功能；生产必须保持 flag 关闭，不将 501 占位当能力；AC-D04 / D05 仍为 P1 延后项（P1 上线前必须补硬门槛测试）。
+- **主题系统重构面大**：9 页面 + 组件全部改为 token / `fs()`，仅由 36 组合对比度矩阵、源码静态审计（无 hex / 未缩放 fontSize）、typecheck 验证，无真机 / 模拟器截图与逐控件无障碍验收；布局截断、状态栏、系统字体缩放仍可能有问题。
+- **BYOK 数据去向**：人设文本会随 BYOK 请求发给第三方服务商，需在配置页与对话中明确提示；未在真实服务商验证 system 组装兼容性；不复制 Key / 不改直连 / 不扣费边界保持。
+- **快捷指令行为细节**：重复标题仅提示不阻止；账号首次读取播种 4 条且删除不复活；本地游客播种与登录合并细节在 PR12 完成（本 PR 数据层已具备）。
+- **文档命名与漂移**：`docs/ADR-0002-personalization-v1.1.md` 与既有 `ADR-0002-research-document-pipeline.md` 同编号并存；README 本 PR 仍写「v1.0 可运行脚手架」「P0-5 留待下一任务」，需由 PR12 或后续修正；`mvp-v1.1/` 材料路径为文档引用。
+- **兼容性**：`message.started.meta` 与 `SessionMessage.meta` 为可选字段，旧服务端缺省为空、旧客户端需容忍；服务端与移动端应同版本发布；新增 `PATCH` CORS 方法。
+
+### 依赖与 base 建议
+- **base**：`fix/merge-gaps-docker-ci`（`60186e8`）；PR10 合并后把 base 改为 `main`（`60186e8` 已是 `main` 祖先，PR 只显示本 PR 4 个提交 `d093179` → `1004598` → `ba85ede` → `5322da7`）。
+- **依赖**：依赖 PR10（及 1–9 的 Phase 2 基线：Postgres 迁移器、认证、`PromptAssembler` 接入的运行时、CI 带 PG service、镜像内迁移入口）；PR12 直接基于本 PR。
+- **合并方式**：使用 merge commit，**不要 squash / rebase**（PR12 父提交为 `5322da7`，改写会破坏堆叠关系）。
+
+---
+
+## PR 12 · `feat/v1.1-personalization-p0-mobile`
+
+**PR 标题**：`feat(mobile): v1.1 personalization pages, entries and account sync`
+
+**PR 正文**：
+
+### 变更摘要
+交付 v1.1 个性化 P0 的移动端页面、入口与账号同步（P0-5 / P0-6）：个性化 Hub、人设与自定义指令页、外观面板（Hub 内）、快捷指令管理页、对话输入框快捷指令浮层、启动页 / 我的页 / 对话页入口、消息人设 / 记忆标记；账号级人设与快捷指令 `version/baseVersion` 同步与 409 冲突提示、游客本机模式与登录合并、P1「逐步开放」占位页；补 DV-15 3×4×3 可执行矩阵与源码静态审计。完成后 v1.1 23 条验收映射中 AC-D01–D03、D06 达到「已实现待真机 UI」，D04 / D05 保持 P1 占位（flag 默认关闭）。仅修改 `apps/mobile` 与文档，不改服务端与 shared（复用 PR11 契约与接口）。
+
+### 关键改动
+- **纯逻辑 `src/core/personalization.ts`**：外观 / 人设摘要、外观 3×4×3 标签、人设草稿与字段级校验、快捷指令排序 / 按智能体过滤（官方 `all + 自身`，自建只见 `all`）、插入逻辑（空输入填入；非空追加到光标或末尾、不覆盖、不自动发送）、草稿校验 / 重复标题提示 / 20 条上限、本机版本递增 / 删除 / 重置、`mergePersonaAfterLogin`（空账号采纳本机并回传；非空账号权威）、409 `details.current` 解析、P1 占位文案随 flag 变化。
+- **API 客户端 `serverClient.ts`**：`getConfig()` 公开读取（不带登录态）、`getPersona()`、`updatePersona()`（携带 `baseVersion`，strict 校验，409 映射）、`listQuickCommands()`、`createQuickCommand()`、`updateQuickCommand()`、`deleteQuickCommand()`（strict 校验、422 `LIMIT_EXCEEDED`、404、409）；新增 3 个客户端测试（27 个）。
+- **页面与浮层**：
+  - `screens/PersonalizationScreen.tsx`：个性化 Hub（人设摘要、外观面板 3 明暗 × 4 主题色 × 3 字号即时生效、快捷指令入口、P1 逐步开放入口、同步状态）。
+  - `screens/PersonaScreen.tsx`：角色 ≤40 / 5 风格 / 指令 ≤500、字段级错误、填入示例、恢复默认、保存；任务型智能体「保留结构与引用 / 拒答」文案；409 冲突保留草稿并可载入云端版本。
+  - `screens/QuickCommandsScreen.tsx`：新增 / 编辑 / 删除二次确认 / 作用域 / 20 条上限禁用新增 / 字段级报错 / 重复标题提示 / 409 冲突提示；本机模式与账号模式。
+  - `screens/P1PlaceholderScreen.tsx`：P1「逐步开放」占位（展示当前环境 flag 状态与上线硬门槛，不创建记忆 / 自建智能体）。
+  - 入口与交互：启动页右上「个性化」+ 信任区「设置人设」；我的页个性化摘要卡；对话上下文条人设 / 记忆入口与输入框左侧快捷指令按钮；消息底部「人设：…」「参考 N 条记忆」标记；快捷指令浮层按当前智能体过滤、插入不自动发送；`App.tsx` 挂载新页面与 `StatusBar` 品牌封面处理；`ChatScreen / LaunchScreen / MeScreen / sheets / state / useAppController` 接入。
+- **同步与冲突**：`refreshConfig` 启动拉取 `/api/v1/config`（失败保留默认 flags=false，不阻塞 P0）；`syncPersonalization` 登录 / 进入 Hub 时拉取 persona + quick-commands：账号为空且本机有内容则采纳本机并回传（快捷指令仅在服务端为默认预置集时上传，按剩余名额截断）；账号非空以账号为准覆盖本机缓存；失败保留本机缓存并提示；409 冲突保留草稿、可载入服务端当前值；外观仅设备本地不同步；导出 / 删除覆盖人设 / 快捷指令 / 外观 / 消息 meta，仍白名单构造、永不含 `apiKey`。
+- **测试与文档**：`apps/mobile/test/personalization.test.ts`（16，覆盖逻辑 / 冲突 / 合并 / 导出 / P1 文案）、`serverClient.test.ts`（27，含 config / persona / quick-commands）、`test/visual-matrix.test.ts`（3：36 组合 × 浅/深系统回退共 72 行对比度 / 字号 / 品牌封面不变性、语义色不被主题色改变、源码静态审计无硬编码 hex / 未缩放 `fontSize`）；`package.json` 增加 `visual:matrix` 脚本；更新 `docs/ADR-0001-architecture.md`、`docs/ADR-0002-personalization-v1.1.md`、`docs/IMPLEMENTATION-BOUNDARIES.md`（AC-D01–D06 状态更新为已实现 / P1 预留）、`docs/MOBILE-APP.md`。
+
+### 测试计划与已验证结果
+- **作者记录（提交内文档）**：
+  - `pnpm check` 全仓通过：`shared` 53 + `mobile` 77（core 21 + account 10 + serverClient 27 + personalization 16 + visual-matrix 3）+ `server` 129（115 单测 + 14 Postgres 集成，本地 PostgreSQL 17.12 + pgvector 0.8.0 实测）；`pnpm db:migrate` 对 `yai_test` 重复执行幂等（`applied=0 / skipped=7`）。
+  - `pnpm build` 通过；`expo export --platform ios` 成功（**792 modules / 2.7MB**）；`pnpm --filter @yai/mobile visual:matrix` 3 项通过。
+  - 真实 HTTP 冒烟（构建产物 + PostgreSQL）：`/healthz`、`/api/v1/config`（flags 默认关闭 / limits / promptVersion）、验证码登录、人设 GET 默认 / PUT `baseVersion=1` → v2 / 过期 `baseVersion=1` → 409 `CONFLICT` 带 `details.current`、快捷指令首次播种 4 条 / POST / PATCH `baseVersion=1` → v2 / 过期 409 / DELETE 204 / 删除后列表 4 条、P1 `/memories` flag 关闭 → 403 `FEATURE_DISABLED`。
+- **本次复核（2026-12-25，无 PG / 无真机环境）**：
+  - 在 `0c980a2` 执行 `pnpm check` 退出码 0：shared 53、mobile 77（5 个测试文件）、server 115 passed + 14 skipped；4 包 typecheck 通过。
+  - 在 `0c980a2` 执行 `pnpm build` 通过：tsup 产出 `dist/index.js`（约 305 KB）与 `dist/migrate-cli.js`，Next.js 构建通过。
+  - 在 `0c980a2` 执行 `pnpm --filter @yai/mobile visual:matrix`：3 passed（72 行矩阵 + 静态审计）。
+  - 在 `0c980a2` 执行 `cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-v11-export`：成功，**792 modules，2.7MB**。
+  - 合并模拟：`60186e8` 上顺序 merge `5322da7`、`0c980a2` 无冲突，最终树与 `0c980a2` 完全一致。
+- **合并后必跑**：见合并清单第 2、6、7 节——PG `pnpm db:migrate`（应用 0006/0007）、`TEST_DATABASE_URL=... pnpm --filter @yai/server test`（14 个 PG 集成）、`pnpm check`、`pnpm build`、`pnpm --filter @yai/mobile visual:matrix`、`expo export --platform ios`。
+
+### 风险与已知缺口
+- **真机 UI 未验收**：无 iOS / Android 模拟器或真机，个性化 Hub / 人设页 / 外观面板 / 快捷指令管理页与浮层 / 入口仅通过 typecheck、单测、Metro 打包验证；AC-D01–D03、D06 标注为「已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）」，真机截图、系统无障碍字号、逐控件无障碍标签、实际布局截断仍未验证；`visual:matrix` 是 token / 对比度 / 静态源码审计，不等同于真实截图回归。
+- **AC-D04 / D05 为 P1 占位**：`0007` 表 + `/config` flags（默认关闭）+ 接口 403 `FEATURE_DISABLED`（开启 501）+ 移动端「P1 · 逐步开放」占位页；不创建 / 注入记忆、不创建自建智能体；`AC-D04`（关闭不删已有记忆）与 `AC-D05`（无工具 / 知识库）按产品口径 P1 延后，P1 上线前必须实现并通过硬门槛，不阻塞 v1.1 P0 上线。
+- **登录合并边界**：游客本机人设 / 模板在「账号为空」时上传回服务端；账号非空时以账号为准并覆盖本机缓存（本地草稿可能被覆盖前已有 409 提示，但无复杂冲突选择 UI）；快捷指令仅当服务端返回默认 4 条预置集时才上传本机内容，且按剩余名额截断（最多 20）；上传中途失败无断点重试 / 回滚，仅提示重试。
+- **Flag 与配置**：客户端 `/config` 拉取失败时保留默认 flags=false（安全，P1 入口显示关闭态）；生产必须保持 `FEATURE_MEMORY=false`、`FEATURE_CUSTOM_AGENTS=false`；demo/test 开启后 P1 接口仍 501，不交付功能。
+- **提示词 / meta 兼容**：移动端依赖 PR11 的 `message.started.meta` 与 `SessionMessage.meta`；服务端与移动端需同版本发布；旧消息无 meta 按空处理；BYOK 端侧组装 system prompt（人设文本随请求发给服务商），真实服务商兼容性与人设冲突效果未在真机 / 真实模型验证。
+- **README 漂移（本 PR 实际存在）**：PR12 未修改 `README.md`，其顶部状态仍写「v1.1 P0-1~P0-4 已落地」「P0-5 留待下一任务」、`pnpm check` 注释仍写 mobile 62 单测；`docs/ADR-0002-personalization-v1.1.md` 头部「代码基线 / 实现分支」仍只列 core 分支（§0.1 已更新 mobile 分支）。建议合并前顺手修正 README 状态与测试计数，或作为紧接的 docs follow-up。
+- **文档编号 / 版本记录**：两个 `ADR-0002-*` 文件并存；pgvector 版本记录在 core（1.0.0）与 mobile（0.8.0）文档不一致；不影响代码，但评审时需知悉。
+- **迁移与 PG 测试**：0006 / 0007 及 14 个 PG 集成测试仅作者在本地 PG 实测，本次复核跳过；合并前必须由 CI / 本地 PG 实跑通过。
+- **工程风险**：新增 4 个页面 + 控制器约 430 行增量，状态与入口耦合在 `useAppController` / `App.tsx` 自定义页面状态中，无路由库；后续迭代需注意回归；视觉/无障碍未设备验收。
+
+### 依赖与 base 建议
+- **base**：`feat/v1.1-personalization-p0-core`（`5322da7`）；PR11 合并后把 base 改为 `main`。
+- **依赖**：强依赖 PR11（共享契约、服务端 `/config` / persona / quick-commands、主题系统与数据层）及 PR1–PR10（Phase 2 基线、CI、迁移入口）；本 PR 只改 mobile + docs，合并冲突风险低（不改 README，不会与第 7 步 README 冲突处理交互）。
+- **合并方式**：merge commit；合并后 v1.1 完整落地（P0-1 ~ P0-6），再执行合并后 PG 迁移 / 集成测试 / `expo export` 与真机验收计划。
 
 ---
 
@@ -474,9 +591,11 @@
 | 7 | `feat/phase2-iap-accounts` | `eddeec9` | `main`（PR6 合并后重定向） | PR6、PR5、PR3、PR2 | 账号能力（IAP/游客/会话/流水/分享列表）；与 PR1 的 README 段落冲突，需手工保留两段 |
 | 8 | `feat/phase2-mobile-accounts` | `c3eaf9e` | `main`（PR7 合并后重定向） | PR7、PR6 | 移动端账号页与跨设备同步；只改 mobile/docs，合并风险低 |
 | 9 | `feat/phase2-mobile-sync-shares` | `71828d5` | `main`（PR8 合并后重定向） | PR8、PR7、PR2 | 跨端分页 + 分享细节（shared/server/web/mobile）；合并前必须补 PG 验证（0005 + keyset SQL） |
-| 10 | `fix/merge-gaps-docker-ci` | `60186e8` | `main` 或 `integration/phase2-merge` | 1–9 全部合并 | 修复镜像迁移入口与 CI Postgres service；README 上下文依赖 PR1+PR7，必须最后处理 |
+| 10 | `fix/merge-gaps-docker-ci` | `60186e8` | `main` 或 `integration/phase2-merge` | 1–9 全部合并 | 修复镜像迁移入口与 CI Postgres service；README 上下文依赖 PR1+PR7，必须在 1–9 之后、v1.1 之前处理 |
+| 11 | `feat/v1.1-personalization-p0-core` | `5322da7` | `main`（PR10 合并后重定向；原 base `fix/merge-gaps-docker-ci`） | PR10（1–10 全部合并） | v1.1 个性化 P0 核心：共享契约 / 主题系统 / PromptAssembler / 服务端迁移 0006+0007 与 P0 接口（P0-1~P0-4）；移动端页面（P0-5）在 PR12，**不可单独上线**；保留 4 个提交 |
+| 12 | `feat/v1.1-personalization-p0-mobile` | `0c980a2` | `main`（PR11 合并后重定向；原 base `feat/v1.1-personalization-p0-core`） | PR11 | 移动端个性化 Hub / 人设 / 外观 / 快捷指令页面与入口、账号同步与 409、P1 占位、3×4×3 矩阵回归（P0-5/P0-6）；只改 mobile + docs；完成后 AC-D01–D03、D06 待真机 UI，D04/D05 保持 P1 占位 |
 
-合并策略：**统一使用 merge commit（Create a merge commit）**，不要对 1–9 使用 squash 或 rebase-merge（原因见第 4 节）。
+合并策略：**统一使用 merge commit（Create a merge commit）**，不要对 1–9、11 使用 squash 或 rebase-merge（原因见第 4 节）。PR11/PR12 与 PR1–10 构成 12 步合并序列；第 11、12 步是 v1.1 增量，与 Phase 2 合并窗口可分段进行，但必须 **11 在 12 之前**。
 
 ## 2. 每步验证命令
 
@@ -490,7 +609,7 @@ git log -1 --oneline   # 核对 head SHA 与文首总览一致
 pnpm install --frozen-lockfile
 ```
 
-### 2.2 需要 PostgreSQL 的步骤（第 2–10 步）
+### 2.2 需要 PostgreSQL 的步骤（第 2–12 步）
 
 ```bash
 # 一次性启动本地 PG（若已有实例可跳过）
@@ -502,14 +621,15 @@ docker exec yai-pg psql -U yai -d postgres -c 'CREATE DATABASE yai_test'
 export DATABASE_URL=postgres://yai:yai@localhost:5432/yai
 export TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test
 
-# 第 2 步起在包含该 PR 的分支上执行迁移
+# 第 2 步起在包含该 PR 的分支上执行迁移（第 2–10 步为 0001~0005；第 11–12 步加入 0006/0007，共 7 个）
 pnpm db:migrate
 
 # 运行含 Postgres 集成的服务端测试（注意：测试会 TRUNCATE yai_test 所有业务表）
+# 第 10 步前 10 个 PG 用例；第 11/12 步 14 个 PG 用例（含 0006/0007 与并发上限锁）
 pnpm --filter @yai/server test
 ```
 
-> 若本机不便起容器，可用已有 PostgreSQL 16/17 + pgvector；务必使用独立测试库，因为 `postgres.integration.test.ts` 的 `beforeEach` 会清空 `users / sessions / messages / artifacts / attachments / document_chunks / quota_accounts / quota_ledger / shares / subscriptions / auth_codes / auth_sessions / guest_sessions`。
+> 若本机不便起容器，可用已有 PostgreSQL 16/17 + pgvector；务必使用独立测试库，因为 `postgres.integration.test.ts` 的 `beforeEach` 会执行 `TRUNCATE ... users CASCADE`（级联清空所有业务表，含 v1.1 的 `user_personas / user_personalization_settings / quick_commands / memories / custom_agents`）。第 11/12 步的 PG 用例还会验证 `messages.meta` 列与 `SELECT ... FOR UPDATE` 并发上限（20 条快捷指令）。
 
 ### 2.3 各步骤命令与通过标准
 
@@ -524,7 +644,9 @@ pnpm --filter @yai/server test
 | 7 | `pnpm check`；PG 测试（10 个）；`pnpm --filter @yai/mobile test`；`expo export`；合并时按第 3 节解决 README 冲突 | shared 25 + mobile 42 + server 100 + PG 10 通过（作者记录 PG 17.12 实测 110 全通过）；README 冲突正确解决 |
 | 8 | `pnpm check`；`pnpm --filter @yai/mobile test`；`expo export` | shared 25 + mobile 51 + server 100 + PG 10 通过 |
 | 9 | `pnpm check`；**PG 测试（10 个，重点验证 0005 与 keyset 分页 SQL）**；`pnpm build`；`pnpm --filter @yai/mobile test`；`expo export` | shared 25 + mobile 55 + server 104 + PG 10 通过；`0005_pagination_indexes.sql` 迁移成功且分页用例通过 |
-| 10 | 合并前：`pnpm check`、`pnpm build`；合并后：触发 GitHub Actions；`docker build` 服务端/Web；`docker run --rm ... yai-server:local node dist/migrate-cli.js`；生产模式启动与 `/healthz` | 本次复核 check/build 通过；CI 含 PG service 全绿；镜像迁移 `applied=5 skipped=0` 再跑 `applied=0 skipped=5`；生产启动与健康检查通过 |
+| 10 | 合并前：`pnpm check`、`pnpm build`；合并后：触发 GitHub Actions；`docker build` 服务端/Web；`docker run --rm ... yai-server:local node dist/migrate-cli.js`；生产模式启动与 `/healthz` | 本次复核 check/build 通过；CI 含 PG service 全绿；镜像迁移 `applied=5 skipped=0` 再跑 `applied=0 skipped=5`；生产启动与健康检查通过（含 PR11/12 后镜像迁移为 7 个） |
+| 11 | `pnpm check`；`pnpm build`；**PG：`pnpm db:migrate`（新增 0006/0007，期望 `applied=7` / 再跑 `applied=0 skipped=7`）与 `TEST_DATABASE_URL=... pnpm --filter @yai/server test`（14 个 PG 用例）**；`pnpm --filter @yai/mobile test`（62）；`expo export --platform ios`（787 modules） | 本次复核 `pnpm check`：shared 53 + mobile 62 + server 115，14 PG skipped；作者记录 PG 17.12 + pgvector 实测 129 全通过、build 通过、expo 787 modules；合并前必须补 PG 实跑与 CI 绿灯 |
+| 12 | `pnpm check`；`pnpm build`；**PG：`pnpm db:migrate`（幂等）与 `TEST_DATABASE_URL=... pnpm --filter @yai/server test`（14 个 PG）**；`pnpm --filter @yai/mobile visual:matrix`；`pnpm --filter @yai/mobile test`（77）；**`cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export`** | 本次复核全部通过：shared 53 + mobile 77 + server 115（14 PG skipped）；build 通过；visual:matrix 3 项通过；expo export 792 modules / 2.7MB；作者记录 PG 实测 129 全通过与真实 HTTP 冒烟通过；合并后需补 PG/真机验收 |
 
 每步合并进 `main` 后，建议在 `main` 上再跑一次：
 
@@ -535,9 +657,12 @@ pnpm check
 pnpm build
 # 第 2 步起（有 PG）：
 TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test pnpm --filter @yai/server test
+# 第 11/12 步额外（v1.1 必跑）：
+pnpm --filter @yai/mobile visual:matrix
+cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export
 ```
 
-> 本次复核说明：在 `60186e8` 安装依赖后逐个 checkout 各 PR head 运行 `pnpm check`，均通过；但各 PR 的 `pnpm-lock.yaml` 有差异，严格复核请在每步重新执行 `pnpm install --frozen-lockfile`。
+> 本次复核说明：前 10 个 PR 在 `60186e8` 安装依赖后逐个 checkout 各 PR head 运行 `pnpm check`，均通过；v1.1 两个 PR 在 `0c980a2` 安装依赖后分别 checkout `5322da7` / `0c980a2` 验证通过；但各 PR 的 `pnpm-lock.yaml` 有差异，严格复核请在每步重新执行 `pnpm install --frozen-lockfile`。
 
 ## 3. 第 7 步 README 冲突处理
 
@@ -579,7 +704,7 @@ grep -n 'CI：push / PR 到 `main`' README.md                  # 应存在（PR1
 pnpm check
 ```
 
-**后续影响**：第 8 步仅把 README 中「移动端 42 个单测」改为「51 个单测」（自动合并）；第 9 步不改 README（自动合并）；第 10 步修改 README 的容器镜像/CI 段，只有在第 7 步保留两段且顺序与上述一致时才会无冲突应用（已模拟验证）。若第 7 步误删 PR1 的 Docker/CI 段，第 10 步会出现 README 冲突并丢失 README 的镜像说明。
+**后续影响**：第 8 步仅把 README 中「移动端 42 个单测」改为「51 个单测」（自动合并）；第 9 步不改 README（自动合并）；第 10 步修改 README 的容器镜像/CI 段，只有在第 7 步保留两段且顺序与上述一致时才会无冲突应用（已模拟验证）。若第 7 步误删 PR1 的 Docker/CI 段，第 10 步会出现 README 冲突并丢失 README 的镜像说明。**第 11 步** 基于 `60186e8`（即第 10 步结果）修改 README 状态段与迁移列表，只要第 1–10 步合并后的树与 `60186e8` 一致即自动合并无冲突；**第 12 步**不改 README，无冲突（第 11、12 步模拟合并均 clean）。
 
 ## 4. 堆叠 PR 策略
 
@@ -596,21 +721,27 @@ main ── PR1 (chore/ci-docker-baseline)
                                             └── PR9 (feat/phase2-mobile-sync-shares)
 integration/phase2-merge = main + 顺序合并 1→9（README 按第 3 节解决）
   └── PR10 (fix/merge-gaps-docker-ci)
+        └── PR11 (feat/v1.1-personalization-p0-core, 4 commits)
+              └── PR12 (feat/v1.1-personalization-p0-mobile)
 ```
 
 **规则**：
-1. **必须用 merge commit 合并（Create a merge commit）**，不要对 1–9 使用 squash / rebase-merge。下游分支的父提交就是上游 head；squash 会改写提交身份，导致下游 PR 把已合并的上游改动再次带入并产生重复 diff / 冲突；rebase 则会让每层分支重写、需要逐层 force-push 更新。
-2. **逐层重定向 base**：PR2 合并后，把 PR3 的 base 改为 `main`（此时 PR3 的父提交 `152776c` 已是 `main` 的祖先，GitHub 只显示 PR3 自己的提交）；依此类推。若不改 base 而保留为上一个 feature 分支，在该分支合并并被删除时 GitHub 通常会自动重定向，但显式修改更可控。每步合并前用 `git diff --stat <上一步 head>..<本步 head>` 核对与文首总览的 diff 规模一致。
+1. **必须用 merge commit 合并（Create a merge commit）**，不要对 1–9、11 使用 squash / rebase-merge。下游分支的父提交就是上游 head；squash 会改写提交身份，导致下游 PR 把已合并的上游改动再次带入并产生重复 diff / 冲突；rebase 则会让每层分支重写、需要逐层 force-push 更新。
+2. **逐层重定向 base**：PR2 合并后，把 PR3 的 base 改为 `main`（此时 PR3 的父提交 `152776c` 已是 `main` 的祖先，GitHub 只显示 PR3 自己的提交）；依此类推。PR10 合并后，把 PR11 的 base 改为 `main`（`60186e8` 成为 `main` 祖先，只显示本 PR 4 个提交）；PR11 合并后，把 PR12 的 base 改为 `main`（只显示 1 个提交 `0c980a2`）。若不改 base 而保留为上一个 feature 分支，在该分支合并并被删除时 GitHub 通常会自动重定向，但显式修改更可控。每步合并前用 `git diff --stat <上一步 head>..<本步 head>` 核对与文首总览的 diff 规模一致。
 3. **CI 触发范围提醒**：`.github/workflows/ci.yml` 只在 `pull_request` 目标为 `main`（及 push `main`）时运行；堆叠 PR 若仍以 feature 分支为 base，**CI 不会自动跑**。两种处理：
-   - 推荐：前一步合并后立刻把下一步 PR 的 base 改为 `main`，让 CI 在合并前对真实基线跑一遍；
-   - 或在合并窗口临时把 `on.pull_request.branches` 扩展到 `feat/phase2-*` / 加 `workflow_dispatch`（需单独 PR，不在本 PR Pack 的 10 个 PR 内）。
+   - 推荐：前一步合并后立刻把下一步 PR 的 base 改为 `main`，让 CI 在合并前对真实基线跑一遍（PR11/PR12 尤其需要：CI 会执行 7 个迁移 + 14 个 PG 集成测试）；
+   - 或在合并窗口临时把 `on.pull_request.branches` 扩展到 `feat/phase2-*`、`feat/v1.1-*` / 加 `workflow_dispatch`（需单独 PR，不在本 PR Pack 的 12 个 PR 内）。
 4. **不要合并 `integration/phase2-merge` 到 main 来一次性替代 1–9**：它包含 9 个合并提交与 README 冲突解决结果，树与「按顺序合并 1–9」完全一致，适合作为端到端预集成验证环境与 PR10 的 base，但会丢失逐步审核/回滚粒度。按任务要求的顺序逐个合并，收益是每步可独立验证与回滚。
 5. **PR10 的处理**：
    - 若第 7 步 README 解决结果与 `9d8674e` 一致，前 9 步合并后 `main` 的树与 `9af5ccf` 完全相同；此时把 PR10 的 base 改为 `main` 并 merge commit 合并即可无冲突应用（已在临时仓库模拟验证，结果树与 `60186e8` 一致）。
    - 若希望避免把 `9af5ccf` 的集成合并拓扑带入 `main`（虽然只新增 5 个文件的改动），可新建分支 `git switch -c fix/merge-gaps-main origin/main && git cherry-pick 60186e8`，然后以该分支更新/开 PR，正文使用 PR10 的标题与正文。
-   - 无论哪种方式，**PR10 必须最后合并**，且合并前 CI 必须在带 Postgres service 的 workflow 上通过。
-6. **冲突预期**：第 1–6 步无冲突；第 7 步仅 `README.md` 冲突（见第 3 节）；第 8、9 步自动合并无冲突；第 10 步在第 7 步正确解决时无冲突。
-7. **合并后清理**：每步合并后可删除已合并的 feature 分支；在下一步 PR base 已重定向后再删，避免自动重定向异常。合并期间保持 `main` 分支保护要求（至少 CI + 必需评审）。
+   - 无论哪种方式，**PR10 必须在 1–9 之后、PR11/PR12 之前合并**，且合并前 CI 必须在带 Postgres service 的 workflow 上通过。
+6. **PR11 / PR12 的处理**：
+   - PR11 基于 `60186e8`，合并后其 4 个提交保留（`d093179` → `1004598` → `ba85ede` → `5322da7`）；PR12 基于 `5322da7`，合并后保留 `0c980a2`。
+   - **不要只合并 PR11 就发布 v1.1**：P0-5 页面与入口在 PR12；AC-D01–D03、D06 在 PR11 仅部分完成。若需分批合入 `main`，PR11 合入后应视为未启用的中间态（服务端接口与主题系统先行，移动端页面在 PR12 落地）。
+   - 两 PR 合并前都要在 PG 环境验证迁移 `0006`/`0007` 与 14 个 PG 集成测试；PR12 合并后必跑 `expo export`（作者与本次复核均产出 792 modules / 2.7MB）与 `visual:matrix`。
+7. **冲突预期**：第 1–6 步无冲突；第 7 步仅 `README.md` 冲突（见第 3 节）；第 8、9 步自动合并无冲突；第 10 步在第 7 步正确解决时无冲突；第 11、12 步无冲突（已模拟验证）。若第 11 步出现 README 冲突，说明前面合并结果偏离 `60186e8`（优先检查第 7 步与第 10 步）。
+8. **合并后清理**：每步合并后可删除已合并的 feature 分支；在下一步 PR base 已重定向后再删，避免自动重定向异常。合并期间保持 `main` 分支保护要求（至少 CI + 必需评审）。
 
 ## 5. CI / Docker / 真实凭据等待验证项
 
@@ -629,24 +760,31 @@ integration/phase2-merge = main + 顺序合并 1→9（README 按第 3 节解决
 | 短信 / 邮件验证码发送 | 默认 noop，非生产用 `devCode`；生产不返回验证码 | 接入真实供应商实现 `VerificationCodeSender`；真机验证发送/重试/限流 | 上线前必须项 |
 | Redis / 多实例限流 | 认证、游客限流为进程内滑动窗口，重启清零、多实例不共享 | 多实例部署前切换 Redis（或等效共享存储）；压测限流行为 | 扩容前必须项 |
 | 移动端真机 / 模拟器验收 | 仅 typecheck、单测、Metro 打包（作者 iOS/Android，PR8/9 仅 iOS）与注入 fetch 冒烟；无真机 UI 验收 | 真机/模拟器逐条验收 AC-A01~A05、B01~B08、C01~C04；重点 Keychain/Keystore、文件选择、分享/剪贴板、`expo/fetch` abort、Android 明文网络配置 | 发版前必须项 |
-| 生产环境配置守卫 | `DATABASE_URL`/`AUTH_CODE_SECRET` 缺失启动失败；upstream/IAP 非本地强制 HTTPS；生产禁止 `YAI_ALLOW_PRIVATE_FETCH`；**但 `CORS_ORIGINS != *` 未在 `env.ts` 中强制校验** | 部署清单强制设置 `CORS_ORIGINS`，并建议后续补代码校验；生产设置 `NODE_ENV=production` 验证启动失败/成功路径 | 上线前必查 |
+| 生产环境配置守卫 | `DATABASE_URL`/`AUTH_CODE_SECRET` 缺失启动失败；upstream/IAP 非本地强制 HTTPS；生产禁止 `YAI_ALLOW_PRIVATE_FETCH`；**但 `CORS_ORIGINS != *` 未在 `env.ts` 中强制校验**；v1.1 `FEATURE_MEMORY` / `FEATURE_CUSTOM_AGENTS` 默认 `false` | 部署清单强制设置 `CORS_ORIGINS`，并建议后续补代码校验；生产设置 `NODE_ENV=production` 验证启动失败/成功路径；确认生产 P1 flag 保持 `false` | 上线前必查 |
+| v1.1 迁移 0006/0007 + 14 个 PG 集成测试 | 作者在本地 PG 17.12 + pgvector（0.8.0 / 1.0.0 记录不一致）实测 129 全通过；本次复核环境无 PG，14 个 PG 用例跳过；0007 建表但功能未启用 | PG 16/17 + pgvector：`pnpm db:migrate`（7 个迁移，二次幂等 `applied=0 skipped=7`）；`TEST_DATABASE_URL=... pnpm --filter @yai/server test`（14 个 PG，含 `messages.meta`、20 并发快捷指令上限 17 成功 + 3 个 422、0006/0007 表结构与无能力列）；PR10 的 CI service 会自动覆盖 | **第 11/12 步合并前必验**（阻塞项） |
+| v1.1 P1 feature flags / 占位接口 | `FEATURE_MEMORY=false`、`FEATURE_CUSTOM_AGENTS=false` 默认关闭；关闭时 P1 接口 403 `FEATURE_DISABLED`，开启仍 501 `NOT_IMPLEMENTED`；移动端 P1 入口显示「逐步开放」占位 | `GET /api/v1/config` 检查 flags 默认 false；调 `/api/v1/memories`、`/api/v1/custom-agents` 验证 403（demo/test 开 flag 后验证 501）；确认生产 env 未开启 flag、无记忆 / 自建智能体功能入口 | 上线前检查；P1 完整能力属后续里程碑 |
+| v1.1 主题与个性化真机 UI | 无真机 / 模拟器；仅有 36 组合对比度矩阵 + 72 行 `visual:matrix` + 源码静态审计（无硬编码 hex / 未缩放 fontSize）+ typecheck + Metro 打包（792 modules）；无真实截图 / 系统无障碍验收 | 真机 / 模拟器验证 3 明暗 × 4 主题色 × 3 字号即时切换、系统无障碍字号、深色对比度、启动页固定品牌封面、大字号不截断；个性化 Hub / 人设页 / 外观面板 / 快捷指令管理页与浮层 / 启动页·我的·对话入口 / 消息人设标记 / 409 冲突草稿 / P1 占位页；逐控件无障碍标签 | **发版前必须项**（AC-D01–D03、D06 待真机 UI） |
+| v1.1 提示词编排真实模型评测 | 仅 mock / 单测冲突回归（人设「不要引用」研究仍 ≥5 来源、人设要求编造文档仍拒答、越权文本不改块顺序）；无真实 `YAI_CLOUD_*` / BYOK 服务商评测结果 | 用真实上游与 BYOK 服务商跑人设 / 风格 / 越权 / 引用冲突评测集；确认 `PROMPT_ASSEMBLY_VERSION` 随变更递增；BYOK 配置页与对话提示人设文本会发往服务商 | 上线前建议必做（质量与合规） |
+| v1.1 文档漂移 | PR12 未更新 README（仍写 P0-1~P0-4、P0-5 待下一任务、mobile 62 单测）；ADR 头部基线仍只列 core 分支；两个 `ADR-0002-*` 文件并存；pgvector 版本记录 0.8.0 / 1.0.0 不一致 | 合并 PR12 前修正 README 状态/测试计数，或开 docs follow-up；评审时注意 ADR 编号区分 | 文档一致性（不阻塞功能） |
 
 ## 6. 合并后冒烟与回滚要点
 
-### 6.1 合并后冒烟（第 9 步合并后一次，第 10 步后一次）
+### 6.1 合并后冒烟（第 9 步后一次、第 10 步后一次；第 12 步后（v1.1）再完整执行一次）
 
 ```bash
 # 0) 代码与构建
 pnpm install --frozen-lockfile && pnpm check && pnpm build
 pnpm --filter @yai/mobile test
-# 可选：cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export
+pnpm --filter @yai/mobile visual:matrix                    # v1.1 起
+cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export  # v1.1 后必跑（期望 792 modules / 2.7MB）
+cd ../..
 
 # 1) 数据库与迁移幂等（使用独立库；先备份）
 export DATABASE_URL=postgres://yai:yai@localhost:5432/yai
 export TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test
-pnpm db:migrate     # 期望 applied=5 skipped=0（0001~0005）
-pnpm db:migrate     # 期望 applied=0 skipped=5
-pnpm --filter @yai/server test
+pnpm db:migrate     # 第 10 步：applied=5 skipped=0（0001~0005）；v1.1：applied=7 skipped=0（0001~0007）；仅升级 10→12：applied=2 skipped=5（0006/0007）
+pnpm db:migrate     # 期望 applied=0 skipped=<7 或 5>
+pnpm --filter @yai/server test   # 第 10 步 10 个 PG；v1.1 起 14 个 PG 集成（含 0006/0007）
 
 # 2) 启动服务端（本地联调建议 NODE_ENV=development，便于拿 devCode；生产模式必须设 AUTH_CODE_SECRET 与 CORS_ORIGINS）
 NODE_ENV=development \
@@ -654,6 +792,7 @@ DATABASE_URL=postgres://yai:yai@localhost:5432/yai \
 AUTH_CODE_SECRET=replace-with-strong-random-secret \
 CORS_ORIGINS=http://localhost:3000 \
 YAI_MODEL_MODE=mock YAI_SEARCH_MODE=mock YAI_EMBEDDING_MODE=mock IAP_MODE=mock \
+FEATURE_MEMORY=false FEATURE_CUSTOM_AGENTS=false \
 pnpm --filter @yai/server start   # 或 pnpm dev；构建产物为 node apps/server/dist/index.js
 curl -fsS http://localhost:8787/healthz
 ```
@@ -669,29 +808,90 @@ curl -fsS http://localhost:8787/healthz
 7. **会话/流水分页**：`GET /api/v1/sessions?limit=2` 按 `nextCursor` 翻页顺序稳定；`GET /api/v1/sessions/:id/messages?limit=2&cursor=...` 更早页按时间正序；`GET /api/v1/quota/ledger?limit=...&cursor=...` 倒序翻页；非法 cursor 400。
 8. **IAP mock**：`POST /api/v1/subscriptions/verify`（`mock_iap:` 或移动端模拟负载）→ `entitlement.active=true`、`/quota` Pro 1200、账本仅一笔 `adjust`；重复校验幂等；`/subscriptions/restore` 恢复；冲突账号 409。
 9. **敏感信息检查**：日志、错误响应、分享快照、导出包、会话消息中不得出现 `apiKey`、`authorization`、`x-api-key`、收据 / `purchaseToken` 原文、`YAI_CLOUD_API_KEY`。
-10. **容器（PR10 后）**：`docker build` → `docker run --rm ... node dist/migrate-cli.js`（`applied=5 skipped=0`，再跑 `applied=0 skipped=5`）→ 生产参数启动 → `HEALTHCHECK` 通过、`/healthz` 200、上传/导出写入挂载卷。
+10. **容器（PR10 后）**：`docker build` → `docker run --rm ... node dist/migrate-cli.js`（`applied=5 skipped=0`，再跑 `applied=0 skipped=5`；合并 PR11/12 后为 `applied=7` / `skipped=7`，因为镜像自动包含全部 `migrations/`）→ 生产参数启动 → `HEALTHCHECK` 通过、`/healthz` 200、上传/导出写入挂载卷。
+11. **v1.1 配置与 flags**：`GET /api/v1/config` 返回 `flags: { memory:false, customAgents:false }`、limits（20/100/10）、`promptVersion: "2026.12-v1.1.0"`；未登录可读。
+12. **v1.1 人设与 meta**：登录 Bearer → `GET /personalization/persona` 默认空值 → `PUT`（`baseVersion=1`）→ 返回 `version=2` → 再用 `baseVersion=1` → `409 CONFLICT` 且 `details.current` 为服务端当前值；随后 `/chat/stream` 首帧 `message.started.meta` 含 `personaLabel / promptVersion`，`GET /sessions/:id/messages` 中该助手消息 `meta` 一致，历史旧消息保持 `{}`。
+13. **v1.1 快捷指令**：首次 `GET /personalization/quick-commands` 幂等播种 4 条预置 → `POST` 新增 → `PATCH baseVersion` → 过期 `baseVersion` 返回 409 → `DELETE` 204（软删除，列表不复活）→ 填满 20 条后创建返回 422 `LIMIT_EXCEEDED`；跨账号访问返回 404。
+14. **v1.1 冲突与拒答回归**：人设写「不要引用」后发起 `research` 仍 ≥5 来源且正文带引用；人设要求编造后 `document` 无依据仍 `refused`；P1 接口 `/memories`、`/custom-agents` 在 flag 关闭时 403 `FEATURE_DISABLED`（开启 501 `NOT_IMPLEMENTED`）。
+15. **v1.1 移动端产物**：`expo export --platform ios` 成功（792 modules / 2.7MB）；`visual:matrix` 3 项通过；导出数据包包含人设 / 快捷指令 / 外观 / 消息 meta，仍不含 `apiKey`；真机侧按 6.1 的 v1.1 项人工验收。
 
 ### 6.2 回滚要点
 
-- **数据库备份先行**：在任何合并/迁移前 `pg_dump -Fc` 或云快照；迁移 `0001–0005` 均为**只增不改**（新表、可空新列、新索引），仓库**没有 down 迁移**。
-- **代码回滚顺序**：使用 GitHub「Revert」按合并逆序回滚：PR10 → PR9 → … → PR2 → PR1（PR1 可最后）；或用上一版镜像/构建产物回滚部署。回滚 PR10 仅影响 CI/Docker/README 与 `migrate-cli`，风险最低，可先执行。
+- **数据库备份先行**：在任何合并/迁移前 `pg_dump -Fc` 或云快照；迁移 `0001–0007` 均为**只增不改**（新表、可空新列、新索引、`messages.meta` 带默认 `{}`），仓库**没有 down 迁移**。
+- **代码回滚顺序**：使用 GitHub「Revert」按合并逆序回滚：PR12 → PR11 → PR10 → PR9 → … → PR2 → PR1（PR1 可最后）；或用上一版镜像/构建产物回滚部署。回滚 PR12（仅 mobile + docs）与 PR11 影响面相对独立，可先执行；回滚 PR10 仅影响 CI/Docker/README 与 `migrate-cli`，风险最低。
 - **数据库兼容性**：
-  - 回滚 PR10/PR9/PR8/PR7/PR6/PR5/PR4/PR3 的应用代码时，保留现有 schema 即可（新增表/列/索引不被旧代码使用；`0005` 索引可按需 `DROP INDEX`，不影响数据完整性）。
+  - 回滚 PR12/PR11/PR10/PR9/PR8/PR7/PR6/PR5/PR4/PR3 的应用代码时，保留现有 schema 即可（新增表/列/索引不被旧代码使用；`0005` 索引、`0006/0007` 表可保留；`messages.meta` 多出列对旧代码无害，旧消息保持 `{}`；P1 表为空）。若回滚 PR11/PR12，v1.1 个性化数据仍保留在 DB，重新上线后可继续使用；不要 `DROP TABLE user_personas / quick_commands / messages.meta` 以免丢失用户配置。
   - **不要在生产已有数据后回滚到 PR2 之前**：服务端会退回内存实现，Postgres 中已写入的会话/额度/分享数据将不可见；如必须回退，先导出/备份数据并制定数据迁移方案。
   - **避免在生产回滚到 PR3 之前**：会重新信任 `x-user-id` 客户端自报身份并使分享失去归属校验，属于安全回退。
 - **数据回滚**：仅在迁移损坏或数据错误时用备份恢复；回滚前先停写（停服务/切维护页）。不要直接执行破坏性 `DROP TABLE`。
-- **配置回滚**：无需回滚代码即可先降级运行：`YAI_MODEL_MODE=mock`（停用真实上游）、`IAP_MODE=mock`（停用真实商店校验）、保留 `DATABASE_URL` 与 `AUTH_CODE_SECRET`。谨慎轮换 `AUTH_CODE_SECRET`：会使未使用验证码与未使用上传预签名 URL 失效（会话令牌是随机值 SHA-256 摘要，不依赖该密钥），需评估后再操作。
-- **回滚后验证**：`/healthz` 200；未登录受保护接口 401；登录/游客路径行为符合回滚版本；`/chat/stream` SSE 顺序与扣费；分享读取/撤销 410；`/quota` 与账本一致；容器健康检查通过；CI 红灯时先修再合并，不要绕过门禁。
+- **配置回滚**：无需回滚代码即可先降级运行：`YAI_MODEL_MODE=mock`（停用真实上游）、`IAP_MODE=mock`（停用真实商店校验）、`FEATURE_MEMORY=false` / `FEATURE_CUSTOM_AGENTS=false`（关闭 P1 入口与接口，不影响 P0）、保留 `DATABASE_URL` 与 `AUTH_CODE_SECRET`。v1.1 提示词编排回滚需回退代码（旧消息 meta 保留、不重写）；`PROMPT_ASSEMBLY_VERSION` 变更须随代码版本一起回退。谨慎轮换 `AUTH_CODE_SECRET`：会使未使用验证码与未使用上传预签名 URL 失效（会话令牌是随机值 SHA-256 摘要，不依赖该密钥），需评估后再操作。
+- **回滚后验证**：`/healthz` 200；未登录受保护接口 401；登录/游客路径行为符合回滚版本；`/chat/stream` SSE 顺序与扣费；分享读取/撤销 410；`/quota` 与账本一致；`/api/v1/config` 与 P1 接口符合回滚版本（回滚到 PR10 时 `/config` 应 404）；移动端 `pnpm check` / `expo export` 通过；容器健康检查通过；CI 红灯时先修再合并，不要绕过门禁。
+
+---
+
+## 7. v1.1（第 11–12 步）专项说明：迁移 0006/0007、23 条验收与 AC-D01–D06 状态、合并后必跑项
+
+### 7.1 迁移 0006 / 0007（v1.1 两个分支均包含）
+
+两个 v1.1 分支（`feat/v1.1-personalization-p0-core` 与 `feat/v1.1-personalization-p0-mobile`）均包含以下两份增量迁移，合并后全仓迁移总数由 5 个变为 **7 个**：
+
+| 迁移 | 内容 | 说明 |
+|------|------|------|
+| `0006_v1_1_p0_personalization.sql`（P0） | `user_personas`（一人一条：角色 ≤40 / 5 风格 / 指令 ≤500 / `version`）、`user_personalization_settings`（`templates_seeded`、`memory_enabled` 预留、`version`）、`quick_commands`（标题 ≤20 / 内容 ≤500 / scope / preset·user / sort_order / version / `deleted_at` 软删除 + 索引）、`ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta jsonb NOT NULL DEFAULT '{}'` | 全部 additive，不覆盖 `0001–0005`；旧消息 `meta` 为 `{}` 不改写；外观不建表（仅设备本地） |
+| `0007_v1_1_p1_personalization.sql`（P1 预留） | `memories`（内容 ≤200 / tag / source / 软删除 / 索引）、`custom_agents`（`id` 以 `ca_` 开头、名称 ≤20、头像 5 枚举、提示词 ≤500、`bound_model_id` + `label`、`inherit_persona`、软删除 / 索引）；**不建 tools / knowledge 等能力字段** | 表随迁移创建但为空；P1 功能受 `FEATURE_MEMORY` / `FEATURE_CUSTOM_AGENTS` 控制，默认 `false`；关闭时接口 403 `FEATURE_DISABLED`，开启仍 501 `NOT_IMPLEMENTED` |
+
+- 迁移入口与镜像：PR10 已把 `apps/server/migrations` 打进服务端镜像，v1.1 无需改 Dockerfile；镜像内 `node dist/migrate-cli.js` 会执行 0001–0007（首次 `applied=7 skipped=0`，再次 `applied=0 skipped=7`；从第 10 步升级只新增 `applied=2 skipped=5`）。
+- 并发与幂等：`pnpm db:migrate` 使用 `schema_migrations` + advisory lock；快捷指令首次读取事务内播种 4 条预置并置 `templates_seeded=true`（删除不复活）；20 条上限在事务内 `SELECT ... FOR UPDATE`，作者 PG 集成测试验证 20 并发创建 17 成功 + 3 个 422。
+- 回滚兼容：0006/0007 均为新表 / 新列，回滚应用代码可保留 schema；不要 `DROP TABLE`，避免丢失用户人设与快捷指令。
+
+### 7.2 23 条验收与 AC-D01–D06 当前状态
+
+v1.1 在 v1.0 的 **17 条验收（A01–A05、B01–B08、C01–C04）** 基础上新增 6 条个性化验收（**AC-D01–D06**），合计 **23 条**；原上线硬门槛 AC-B06「不自动扣费」、AC-B07「明文 Key 不出现」继续有效；AC-D04「关闭不删已有记忆」、AC-D05「无工具 / 知识库」按产品口径 **P1 延后**，P1 上线前必须通过，不阻塞 v1.1 P0 上线。
+
+| 验收 | 验收点 | 合并 PR11+PR12 后当前状态 | 关键口径 |
+|------|--------|---------------------------|----------|
+| AC-D01 | 人设与自定义指令 | **已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）**：shared `personalization` + `prompt`、服务端 persona API 与 409 冲突、`PromptAssembler` 接入服务端与 BYOK、SSE / `messages.meta`、旧消息不改写、研究 ≥5 来源与引用 / 文档拒答冲突回归；移动端人设页（角色 ≤40 / 5 风格 / 指令 ≤500 / 填入示例 / 恢复默认 / 保存 / 任务型结构保留文案）、上下文条人设入口、消息底部人设标记、`version/baseVersion` 同步与 409 冲突提示（保留草稿 / 载入云端） | 下一轮生效；研究 / 文档保留引用、拒答与结构；清空 + 默认恢复 |
+| AC-D02 | 外观主题与字号 | **已实现（代码 / 单测 / 3×4×3 可执行矩阵回归通过；真机截图待设备环境）**：语义 token、4 主题色、3 档字号 × 系统无障碍缩放、`ThemeProvider` + 设备级持久化 `yai.mobile.appearance.v1`、首帧前读取、`app.json automatic`、启动页固定 `brandCover`、现有页面与组件全部迁移（无硬编码 hex / 未缩放 fontSize）、Hub 外观面板即时切换；36 组合对比度矩阵与 `visual:matrix` 72 行回归通过；**无真机 / 模拟器未做真实截图** | 3 明暗 × 4 主题色 × 3 字号；即时生效、不重启、不丢会话、刷新保持；system 跟随 OS；语义色不被 accent 改变；大字号不截断 |
+| AC-D03 | 快捷指令 | **已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）**：服务端预置 4 条只播种一次、删除不复活、20 条上限事务锁 422、归属 404、`version` 409、软删除；移动端管理页（新增 / 编辑 / 删除确认 / 作用域 / 20 条上限 / 字段级报错 / 重复标题提示 / 409 冲突提示）与输入框快捷指令浮层（当前智能体可用 + 全部、空输入填入、非空追加到光标或末尾、不覆盖、不自动发送）；本机默认播种 4 条并进入导出 / 删除 | ≤20 条；只显示当前智能体可用 + 全部；只插入不自动发送；空标题 / 空内容字段级报错 |
+| AC-D04 | 记忆与偏好（P1） | **P1 占位 / 首版不实现功能**：`0007` 建表、`FEATURE_MEMORY` 默认 `false`（demo/test 可 env 开启）、`/api/v1/memories` 等 P1 接口 403 `FEATURE_DISABLED`（开启仍 501 `NOT_IMPLEMENTED`）、共享 `MemorySelector`（≤20 条 / 1200 字）与验收映射保留；移动端入口显示「P1 · 逐步开放」占位页与 flag 状态，不创建 / 注入记忆 | 默认带开关且初始开启；可查看 / 添加 / 编辑 / 删除 / 清空；关闭不新增、不注入、已有保留（硬门槛）；开启显示「参考 N 条记忆」；完全可见、不训练 |
+| AC-D05 | 用户自建智能体（P1） | **P1 占位 / 首版不实现功能**：`0007` 建表（无工具 / 知识库字段）、`FEATURE_CUSTOM_AGENTS` 默认 `false`、`/api/v1/custom-agents` 等接口 403 `FEATURE_DISABLED`（开启仍 501）、`AgentRefSchema` / 能力硬编码 `tools/knowledge/webSearch=false` 预留；移动端入口为「P1 · 逐步开放」占位页，不提供工具 / 知识库 | 名称 / 头像 5 选 1 / 提示词 / 绑定模型 / 风格继承；≤10；绑定不可用沿用当前模型；无工具 / 知识库（硬门槛）；不复制 Key |
+| AC-D06 | 对现有流程的影响 | **已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）**：首启仍不强制个性化、默认 YAI 极速、3 次点击 / 60 秒首聊不变；启动页右上「个性化」+ 信任区「设置人设」；我的页个性化摘要卡与数据 / 隐私 / 计划卡保留；对话上下文条人设 / 记忆入口、输入框左侧快捷指令按钮、消息底部人设 / 记忆标记（meta 已落库并渲染）；模型中心接入不变；启动页固定品牌封面；正式 App 不提供重置演示 | 入口与标记齐全；个性化不阻塞首启；原 17 条回归保持 |
+
+> 状态区分：PR11（core）单分支时 D01–D03、D06 在文档中仍为「部分（移动端页面与入口下一任务）」；合并 PR12 后更新为上述「已实现（代码 / 单测 / 构建通过；真机 UI 验收待设备环境）」。D04 / D05 在两个分支始终为 P1 占位（flag 默认关闭）。
+
+### 7.3 v1.1 合并后必跑项（第 12 步合并后）
+
+```bash
+# 1) 依赖与静态检查 / 单测 / 构建（本次复核已在 0c980a2 通过）
+pnpm install --frozen-lockfile
+pnpm check                      # shared 53 + mobile 77 + server 115（无 PG 时 14 PG skipped）
+pnpm build                      # 服务端 tsup（index + migrate-cli）+ Web Next build
+
+# 2) Postgres 迁移与集成测试（必跑；本次复核环境无 PG 跳过，作者在 PG 17.12 + pgvector 实测通过）
+export DATABASE_URL=postgres://yai:yai@localhost:5432/yai
+export TEST_DATABASE_URL=postgres://yai:yai@localhost:5432/yai_test
+pnpm db:migrate                 # 首次 applied=7 skipped=0（0001~0007）；重复 applied=0 skipped=7
+pnpm --filter @yai/server test  # 129 个 = 115 单测 + 14 Postgres 集成（含 0006/0007、messages.meta、20 并发上限）
+
+# 3) 移动端回归与打包（必跑）
+pnpm --filter @yai/mobile test          # 77 个单测
+pnpm --filter @yai/mobile visual:matrix # 3 项：36 组合 × 浅/深系统回退、对比度、静态审计（本次复核通过）
+cd apps/mobile && npx expo export --platform ios --output-dir /tmp/yai-export  # 期望 792 modules / 2.7MB（本次复核实测）
+```
+
+- 真机 / 模拟器验收（待设备环境）：AC-D01–D03、D06 的 UI 交互、3×4×3 视觉截图、系统无障碍字号、逐控件无障碍标签；P1 入口占位与 flag 展示；旧 17 条 AC 真机回归。
+- CI：PR11/PR12 以 `main` 为 base 后由 GitHub Actions 自动执行 `pnpm db:migrate`（对 `yai_test` 应用 0001–0007）与 `pnpm check`（`TEST_DATABASE_URL` 下跑 14 个 PG 集成）与 `pnpm build`；确认全绿后再合并。
 
 ---
 
 # 附录：证据索引
 
 - 关键文档：
-  - `docs/IMPLEMENTATION-BOUNDARIES.md`（各 PR 提交内版本记录了接口、红线、AC 状态与测试计数）
-  - `docs/ADR-0001-architecture.md`（PR5 更新 PDF 导出与嵌入/检索待决项）
+  - `docs/IMPLEMENTATION-BOUNDARIES.md`（各 PR 提交内版本记录了接口、红线、AC 状态与测试计数；v1.1 起为 23 条验收）
+  - `docs/ADR-0001-architecture.md`（PR5 更新 PDF 导出与嵌入/检索待决项；PR11/PR12 增加 v1.1 修订摘要、数据模型与验收范围）
   - `docs/ADR-0002-research-document-pipeline.md`（PR5 新增，状态：已实施，待架构师评审确认）
-  - `docs/MOBILE-APP.md`（PR6 新增，PR7/8/9 更新）
+  - `docs/ADR-0002-personalization-v1.1.md`（PR11 新增、PR12 更新：个性化 P0/P1、DV-01~DV-21、风险与评测；与上一份 ADR 同编号并存）
+  - `docs/MOBILE-APP.md`（PR6 新增，PR7/8/9/11/12 更新）
 - 完整 SHA：
   - PR1 `5eee39f015a4d682ab7b56b37045d28adea5fa5fc91c8423cc85de5df01520e9`
   - PR2 `152776cbffc2cfd6318802507a87f1cdaac2d1066d3d8097f61c93035aaaffcf`
@@ -704,6 +904,8 @@ curl -fsS http://localhost:8787/healthz
   - PR9 `71828d5071033e82bb7e75fcf9c2c0efb685c40dc97e7e02048816f3cc1c90ce`
   - 集成 `9af5ccf3d37f5acbe1ef19d5cdef57354946aed709cf9898d027ac73341813e5`
   - PR10 `60186e8336ea4cb552b727d87b3c5b9cac9b15c908a3b0adf70426f4ad810948`
+  - PR11 `5322da7d6e918a9363455eb4a0546e6f4051551679db2778725cbc549a8ba1b1`（`d093179e…`、`1004598…`、`ba85ede…`、`5322da7d…`）
+  - PR12 `0c980a2f7acb6c01d0ae1294ffc1484b146884a035e475909b03e4a4dbfb3f9e`
   - `main` `e77799c43916ef9eef92585f505edc3a7846316d9fceb30658534d5e14fd0402`
 - 本次复核结果摘要：
 
@@ -719,5 +921,7 @@ curl -fsS http://localhost:8787/healthz
 | `c3eaf9e` | `pnpm check` | 通过；shared 25、mobile 51、server 100 + 10 PG skipped |
 | `71828d5` | `pnpm check` | 通过；shared 25、mobile 55、server 104 + 10 PG skipped |
 | `60186e8` | `pnpm check`、`pnpm build` | 通过；shared 25、mobile 55、server 104 + 10 PG skipped；tsup 产出 `dist/index.js` + `dist/migrate-cli.js`，Next build 通过 |
+| `5322da7`（PR11） | `pnpm check` | 通过；shared 53、mobile 62、server 115 + 14 PG skipped；4 包 typecheck 通过；合并模拟 clean |
+| `0c980a2`（PR12） | `pnpm check`、`pnpm build`、`pnpm --filter @yai/mobile visual:matrix`、`npx expo export --platform ios` | 通过；shared 53、mobile 77、server 115 + 14 PG skipped；tsup + Next build 通过；visual:matrix 3 项通过；expo export 792 modules / 2.7MB；合并模拟树与 `0c980a2` 一致 |
 
-> 未执行项：PostgreSQL 集成测试（无 PG 实例）、Docker 构建/运行（无 Docker 守护进程）、`expo export`（本次未重跑，作者记录见各 PR）、GitHub Actions 实际运行、真实上游/搜索/embedding/IAP/短信邮件凭据联调、真机/模拟器验收。
+> 未执行项：PostgreSQL 集成测试（无 PG 实例；v1.1 为 14 个 PG 用例，仅作者记录在 PG 17.12 + pgvector 实测通过）、Docker 构建/运行（无 Docker 守护进程）、GitHub Actions 实际运行、真实上游/搜索/embedding/IAP/短信邮件凭据联调、真机/模拟器验收与真实截图（含 v1.1 主题 3×4×3 真机截图与无障碍）。`expo export` 已在 `0c980a2` 本次复核运行通过（792 modules / 2.7MB）；PR1–PR10 的 `expo export` 仍为作者记录。
